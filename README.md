@@ -13,7 +13,7 @@ Build on **Windows x64** with:
 - Rust **1.100.0+**, targeting `x86_64-pc-windows-msvc`.
 - Visual Studio C++ build tools (x64 MSVC, C++20) and the Windows SDK.
 - CMake **3.21+** on `PATH` ([SDK build configuration](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/CMakeLists.txt)).
-- LLVM/libclang (`LIBCLANG_PATH` can point to the directory containing `libclang.dll`).
+- LLVM/libclang, version 22 or newer when using MSVC 14.52+ (Visual Studio 2026) (`LIBCLANG_PATH` can point to the directory containing `libclang.dll`).
 
 Use an x64 developer shell. Linux supports formatting only; rely on Windows CI
 for native checks rather than attempting cross-compilation.

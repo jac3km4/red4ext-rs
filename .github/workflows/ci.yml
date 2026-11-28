@@ -16,6 +16,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RED4EXT_BUILD_TIMINGS: "1"
+  # MSVC 14.52+ (Visual Studio 2026) headers require Clang 22 or newer for bindgen.
+  LLVM_VERSION: "22.1.8"
 
 jobs:
   check-format:
@@ -46,6 +48,12 @@ jobs:
         with:
           submodules: true
       - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
+        shell: pwsh
+        run: |
+          choco upgrade llvm --version=${{ env.LLVM_VERSION }} --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
       - name: Record native toolchain versions
         run: |
           rustc +stable --version --verbose
@@ -73,6 +81,12 @@ jobs:
         with:
           submodules: true
       - run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
+        shell: pwsh
+        run: |
+          choco upgrade llvm --version=${{ env.LLVM_VERSION }} --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-workspace
@@ -105,6 +119,12 @@ jobs:
         with:
           submodules: true
       - run: rustup toolchain install 1.100.0 --profile minimal --no-self-update
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
+        shell: pwsh
+        run: |
+          choco upgrade llvm --version=${{ env.LLVM_VERSION }} --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-workspace
