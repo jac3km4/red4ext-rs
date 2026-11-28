@@ -19,7 +19,7 @@ jobs:
     name: Build documentation (Windows)
     env:
       RUSTUP_TOOLCHAIN: stable
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     permissions:
       contents: read

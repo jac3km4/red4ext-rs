@@ -39,7 +39,7 @@ jobs:
             cargo-args: --all-features
     env:
       RUSTUP_TOOLCHAIN: stable
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -66,7 +66,7 @@ jobs:
     name: Build release plugin DLL (Windows)
     env:
       RUSTUP_TOOLCHAIN: stable
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -98,7 +98,7 @@ jobs:
             cargo-args: --all-features
     env:
       RUSTUP_TOOLCHAIN: "1.100.0"
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
