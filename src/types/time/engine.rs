@@ -68,8 +68,7 @@ impl EngineTime {
     /// Converts to a duration, truncating fractional nanoseconds.
     pub fn to_duration(self, frequency: NonZeroU64) -> Duration {
         let seconds = self.0 / frequency;
-        let nanos =
-            u128::from(self.0 % frequency) * 1_000_000_000 / u128::from(frequency.get());
+        let nanos = u128::from(self.0 % frequency) * 1_000_000_000 / u128::from(frequency.get());
         Duration::new(seconds, nanos as u32)
     }
 
