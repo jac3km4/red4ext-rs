@@ -87,7 +87,7 @@ jobs:
           }
 
   msrv:
-    name: Check MSRV (Rust 1.95, ${{ matrix.features }})
+    name: Check MSRV (Rust 1.100.0, ${{ matrix.features }})
     strategy:
       fail-fast: false
       matrix:
@@ -97,17 +97,17 @@ jobs:
           - features: all
             cargo-args: --all-features
     env:
-      RUSTUP_TOOLCHAIN: "1.95"
+      RUSTUP_TOOLCHAIN: "1.100.0"
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - run: rustup toolchain install 1.95 --profile minimal --no-self-update
+      - run: rustup toolchain install 1.100.0 --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-workspace
           key: ${{ matrix.features }}
           cache-workspace-crates: "true"
-      - run: cargo +1.95 check --locked --workspace --all-targets ${{ matrix.cargo-args }}
+      - run: cargo +1.100.0 check --locked --workspace --all-targets ${{ matrix.cargo-args }}
