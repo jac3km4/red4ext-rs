@@ -1735,7 +1735,7 @@ impl ISerializable {
     /// Returns the runtime class, which may be more derived than the native base.
     #[inline]
     pub fn class(&self) -> &Class {
-        unsafe { std::mem::transmute((self.vft().get_type)(self)) }
+        unsafe { &*(self.vft().get_type)(self) }
     }
 
     /// Returns whether the runtime class is `U` or derives from it, comparing RTTI names.
