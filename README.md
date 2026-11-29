@@ -10,10 +10,10 @@ building Cyberpunk 2077 plugins.
 
 Build on **Windows x64** with:
 
-- Rust **1.95+**, targeting `x86_64-pc-windows-msvc`.
+- Rust **1.100.0+**, targeting `x86_64-pc-windows-msvc`.
 - Visual Studio C++ build tools (x64 MSVC, C++20) and the Windows SDK.
 - CMake **3.21+** on `PATH` ([SDK build configuration](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/CMakeLists.txt)).
-- LLVM/libclang (`LIBCLANG_PATH` can point to the directory containing `libclang.dll`).
+- LLVM/libclang, version 22 or newer when using MSVC 14.52+ (Visual Studio 2026) (`LIBCLANG_PATH` can point to the directory containing `libclang.dll`).
 
 Use an x64 developer shell. Linux supports formatting only; rely on Windows CI
 for native checks rather than attempting cross-compilation.
@@ -103,7 +103,7 @@ cargo +stable build --locked -p red4ext-smoke-plugin --release --target x86_64-p
 ```
 
 Also lint and test without `--all-features`.
-[CI](.github/workflows/ci.yml) includes Rust 1.95 checks. The smoke fixture in
+[CI](.github/workflows/ci.yml) includes Rust 1.100.0 checks. The smoke fixture in
 `tests/fixtures/plugin` checks DLL linking, not in-game behavior.
 
 ### Native safety

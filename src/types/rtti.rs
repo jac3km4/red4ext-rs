@@ -1735,11 +1735,7 @@ impl ISerializable {
     /// Returns the runtime class, which may be more derived than the native base.
     #[inline]
     pub fn class(&self) -> &Class {
-        unsafe {
-            &*(((*self.0.vtable_).ISerializable_GetType)(
-                (&self.0) as *const _ as *mut red::ISerializable,
-            ) as *const Class)
-        }
+        unsafe { &*(self.vft().get_type)(self) }
     }
 
     /// Returns whether the runtime class is `U` or derives from it, comparing RTTI names.
