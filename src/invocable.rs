@@ -72,6 +72,9 @@ pub enum InvokeError {
     /// The instance receiver is a null reference to the named class.
     #[error("the 'this' pointer for class '{0}' was null")]
     NullReceiver(&'static str),
+    #[cfg(test)]
+    #[cfg_attr(test, error("unsupported in this context: {0}"))]
+    UnsupportedContext(&'static str),
 }
 
 impl InvokeError {
