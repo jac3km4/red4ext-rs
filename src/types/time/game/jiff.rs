@@ -110,7 +110,8 @@ mod tests {
 
     #[test]
     fn date() {
-        use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+        use jiff::tz::TimeZone;
+        use jiff::{SignedDuration, Timestamp};
 
         use super::cyberpunk_epoch;
 
