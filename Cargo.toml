@@ -2,7 +2,7 @@
 name = "red4ext-rs"
 version = "0.12.0"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 publish = false
 
 [workspace]
