@@ -15,7 +15,7 @@ impl LocalizationString {
     /// Returns the stored text length in bytes, excluding the terminating NUL.
     #[inline]
     pub fn len(&self) -> usize {
-        (self.0.unk08.length & 0x3FFF_FFFF) as usize
+        self.0.unk08.length() as usize
     }
 
     /// Returns whether the stored text has zero length.
@@ -50,15 +50,19 @@ mod tests {
     }
 
     #[test]
-    fn length_masks_storage_flags() {
-        for flags in [0, 0x4000_0000, 0x8000_0000, 0xC000_0000] {
+    fn length_ignores_storage_kind() {
+        use crate::raw::root::RED4ext::CString_EStorage as Storage;
+
+        for storage in [Storage::Inline, Storage::OwnedHeap, Storage::NonOwned] {
             // Inspect metadata only; the synthetic CString must never be destroyed.
             let mut value =
                 std::mem::ManuallyDrop::new(LocalizationString(unsafe { std::mem::zeroed() }));
-            value.0.unk08.length = flags | 17;
+            value.0.unk08.set_storage(storage);
+            value.0.unk08.set_length(17);
             assert_eq!(value.len(), 17);
-            value.0.unk08.length = flags;
+            value.0.unk08.set_length(0);
             assert!(value.is_empty());
+            assert_eq!(value.0.unk08.storage(), storage);
         }
     }
 }

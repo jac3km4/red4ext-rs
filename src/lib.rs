@@ -801,20 +801,30 @@ fn truncated_cstring(mut s: String) -> ffi::CString {
     unsafe { CString::from_vec_unchecked(s.into_bytes()) }
 }
 
+/// Resolves and caches the runtime address of an SDK address hash, panicking if
+/// it cannot be resolved.
+macro_rules! addr_from_hash {
+    ($name:ident) => {{
+        static STATIC: ::once_cell::race::OnceNonZeroUsize =
+            ::once_cell::race::OnceNonZeroUsize::new();
+        STATIC
+            .get_or_try_init(|| {
+                ::std::num::NonZero::new($crate::addr_hashes::resolve($crate::addr_hashes::$name)).ok_or(())
+            })
+            .expect(::std::stringify!(should resolve $name hash))
+            .get()
+    }};
+}
+
+pub(crate) use addr_from_hash;
+
 macro_rules! fn_from_hash {
     ($name:ident, $ty:ty) => {{
         $crate::fn_from_hash!($name, $ty, offset: 0)
     }};
     ($name:ident, $ty:ty, offset: $offset:expr) => {{
         unsafe fn inner() -> $ty {
-            static STATIC: ::once_cell::race::OnceNonZeroUsize =
-                ::once_cell::race::OnceNonZeroUsize::new();
-            let addr = STATIC
-                .get_or_try_init(|| {
-                    ::std::num::NonZero::new($crate::addr_hashes::resolve($crate::addr_hashes::$name)).ok_or(())
-                })
-                .expect(::std::stringify!(should resolve $name hash))
-                .get();
+            let addr = $crate::addr_from_hash!($name);
             unsafe {
                 ::std::mem::transmute::<usize, $ty>(addr + $offset)
             }

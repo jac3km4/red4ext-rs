@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::IAllocator;
-use crate::VoidPtr;
+use super::refs::dec_weak_ref;
 use crate::raw::root::RED4ext as red;
 
 #[derive(Debug)]
@@ -34,11 +34,7 @@ impl Drop for DeferredDataBuffer {
     fn drop(&mut self) {
         // C++ members are destroyed in reverse declaration order: raw, then temp.
         unsafe {
-            release_raw_buffer(&mut self.0.raw._base._base, |shared| {
-                let dec_weak =
-                    crate::fn_from_hash!(Handle_DecWeakRef, unsafe extern "C" fn(VoidPtr));
-                dec_weak(std::ptr::from_mut(shared).cast());
-            });
+            release_raw_buffer(&mut self.0.raw._base._base, |shared| dec_weak_ref(shared));
             self.0.temp.destruct();
         }
     }
@@ -83,6 +79,7 @@ mod tests {
     use std::ptr;
 
     use super::*;
+    use crate::VoidPtr;
 
     thread_local! {
         static FREES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
