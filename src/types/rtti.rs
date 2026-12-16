@@ -1197,13 +1197,16 @@ impl GlobalFunction {
         func
     }
 
+    // Mirrors the SDK's CGlobalFunction::Create.
     fn ctor(ptr: *mut Self, full_name: CName, short_name: CName, handler: VoidPtr) {
+        let mut flags = FunctionFlags::default();
+        flags.set_is_native(true);
+        flags.set_is_static(true);
         unsafe {
-            let ctor = crate::fn_from_hash!(
-                CGlobalFunction_ctor,
-                unsafe extern "C" fn(*mut GlobalFunction, CName, CName, VoidPtr)
-            );
-            ctor(ptr, full_name, short_name, handler);
+            construct_function(ptr.cast(), full_name, short_name, flags);
+            let vtbl = crate::addr_from_hash!(CGlobalFunction_vtbl);
+            ptr.cast::<usize>().write(vtbl);
+            (*ptr).0.regIndex = register_static_handler(handler);
         };
     }
 
@@ -1349,27 +1352,23 @@ impl StaticMethod {
         unsafe { func.assume_init() }
     }
 
+    // Mirrors the SDK's CClassStaticFunction::Create.
     fn ctor(
         ptr: *mut Self,
         class: *const Class,
         full_name: CName,
         short_name: CName,
         handler: VoidPtr,
-        flags: FunctionFlags,
+        mut flags: FunctionFlags,
     ) {
+        flags.set_is_native(true);
+        flags.set_is_static(true);
         unsafe {
-            let ctor = crate::fn_from_hash!(
-                CClassStaticFunction_ctor,
-                unsafe extern "C" fn(
-                    *mut StaticMethod,
-                    *const Class,
-                    CName,
-                    CName,
-                    VoidPtr,
-                    red::CBaseFunction_Flags,
-                )
-            );
-            ctor(ptr, class, full_name, short_name, handler, flags.0);
+            construct_function(ptr.cast(), full_name, short_name, flags);
+            (*ptr).0._base.parent = class.cast_mut().cast();
+            let vtbl = crate::addr_from_hash!(CClassStaticFunction_vtbl);
+            ptr.cast::<usize>().write(vtbl);
+            (*ptr).0._base.regIndex = register_static_handler(handler);
         };
     }
 
@@ -1391,6 +1390,54 @@ impl Drop for StaticMethod {
     fn drop(&mut self) {
         let f = self.as_function_mut();
         unsafe { (f.vft().destruct)(f) };
+    }
+}
+
+/// Mirrors the SDK's `CBaseFunction::Construct`, which initializes the shared
+/// function state and the base vtable.
+///
+/// # Safety
+/// `ptr` must point to writable storage large enough for the derived function.
+unsafe fn construct_function(
+    ptr: *mut red::CBaseFunction,
+    full_name: CName,
+    short_name: CName,
+    flags: FunctionFlags,
+) {
+    unsafe {
+        let ctor = crate::fn_from_hash!(
+            CBaseFunction_ctor,
+            unsafe extern "C" fn(
+                *mut red::CBaseFunction,
+                CName,
+                CName,
+                red::CBaseFunction_Flags,
+            ) -> *mut red::CBaseFunction
+        );
+        ctor(ptr, full_name, short_name, flags.0);
+    }
+}
+
+/// Index of the first static handler slot; lower slots hold opcode handlers.
+const FIRST_STATIC_HANDLER_INDEX: u32 = 255;
+
+/// Mirrors the SDK's `CBaseFunction::RegisterStaticHandler`, returning the
+/// handler's registration index.
+///
+/// Like the engine, this is not synchronized: call it only while RTTI types are
+/// being registered.
+unsafe fn register_static_handler(handler: VoidPtr) -> u32 {
+    unsafe {
+        let count = ptr::with_exposed_provenance_mut::<u32>(crate::addr_from_hash!(
+            CBaseFunction_RegisteredHandlerCount
+        ));
+        let handlers = ptr::with_exposed_provenance_mut::<VoidPtr>(crate::addr_from_hash!(
+            CBaseFunction_StaticHandlers
+        ));
+        let index = FIRST_STATIC_HANDLER_INDEX + *count;
+        *count += 1;
+        handlers.add(index as usize).write(handler);
+        index
     }
 }
 

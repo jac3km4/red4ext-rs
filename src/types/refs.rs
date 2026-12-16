@@ -2,6 +2,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{mem, ptr};
 
+use super::allocator::ref_count_free;
 use super::{CName, ISerializable, Type};
 use crate::class::{NativeType, ScriptClass};
 use crate::raw::root::RED4ext as red;
@@ -291,13 +292,7 @@ impl<T> BaseRef<T> {
     }
 
     fn dec_weak(&mut self) {
-        if self.0.refCount.is_null() {
-            return;
-        }
-        unsafe {
-            let dec_weak = crate::fn_from_hash!(Handle_DecWeakRef, unsafe extern "C" fn(VoidPtr));
-            dec_weak(self as *mut _ as VoidPtr);
-        }
+        unsafe { dec_weak_ref(&mut self.0) }
     }
 
     #[inline]
@@ -344,6 +339,26 @@ impl RefCount {
     #[inline]
     fn weak_refs(&self) -> &AtomicU32 {
         unsafe { AtomicU32::from_ptr(&self.0.weakRefs as *const _ as _) }
+    }
+}
+
+/// Releases one weak reference of a shared pointer.
+///
+/// Mirrors `SharedPtrBase::DecWeakRef`: the last weak reference destroys the
+/// control block through `RefCountAllocator` and clears `refCount`. The instance
+/// pointer is left untouched.
+///
+/// # Safety
+/// A non-null `refCount` must point to a live, engine-allocated control block
+/// on which this pointer owns a weak reference.
+pub(super) unsafe fn dec_weak_ref<T>(shared: &mut red::SharedPtrBase<T>) {
+    let Some(count) = (unsafe { shared.refCount.cast::<RefCount>().as_ref() }) else {
+        return;
+    };
+    if count.weak_refs().fetch_sub(1, Ordering::SeqCst) == 1 {
+        // RefCnt is trivially destructible, so only its storage is released.
+        unsafe { ref_count_free(shared.refCount) };
+        shared.refCount = ptr::null_mut();
     }
 }
 
