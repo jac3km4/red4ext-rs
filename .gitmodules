@@ -1,3 +1,4 @@
 [submodule "deps/RED4ext.SDK"]
 	path = deps/RED4ext.SDK
-	url = https://github.com/WopsS/RED4ext.SDK
+	url = https://github.com/alphanin9/RED4ext.SDK.git
+	branch = patch-2.51
