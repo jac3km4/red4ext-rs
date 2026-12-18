@@ -473,6 +473,10 @@ mod tests {
     fn drop_copies_embedded_allocator_before_freeing_buffer() {
         use std::cell::Cell;
 
+        use crate::test_support::{
+            MemberAlloc, MemberAllocAligned, MemberRealloc, MemberReallocAligned, member_sret,
+        };
+
         type RawAllocator = red::Memory::IAllocator;
         type Allocation = red::Memory::AllocationResult;
 
@@ -481,26 +485,33 @@ mod tests {
             static FREE_MEMORY: Cell<usize> = const { Cell::new(0) };
         }
 
-        unsafe extern "C" fn alloc(_: *const RawAllocator, _: u64) -> Allocation {
-            Allocation::default()
+        unsafe extern "C" fn alloc(_: *const RawAllocator, out: *mut Allocation, _: u64) {
+            unsafe { out.write(Allocation::default()) };
         }
-        unsafe extern "C" fn alloc_aligned(_: *const RawAllocator, _: u64, _: u32) -> Allocation {
-            Allocation::default()
+        unsafe extern "C" fn alloc_aligned(
+            _: *const RawAllocator,
+            out: *mut Allocation,
+            _: u64,
+            _: u32,
+        ) {
+            unsafe { out.write(Allocation::default()) };
         }
         unsafe extern "C" fn realloc(
             _: *const RawAllocator,
+            out: *mut Allocation,
             _: *mut Allocation,
             _: u64,
-        ) -> Allocation {
-            Allocation::default()
+        ) {
+            unsafe { out.write(Allocation::default()) };
         }
         unsafe extern "C" fn realloc_aligned(
             _: *const RawAllocator,
+            out: *mut Allocation,
             _: *mut Allocation,
             _: u64,
             _: u32,
-        ) -> Allocation {
-            Allocation::default()
+        ) {
+            unsafe { out.write(Allocation::default()) };
         }
         unsafe extern "C" fn free(this: *const RawAllocator, allocation: *mut Allocation) {
             let allocation = unsafe { &*allocation };
@@ -514,10 +525,10 @@ mod tests {
 
         static VTABLE: red::Memory::IAllocator__bindgen_vtable =
             red::Memory::IAllocator__bindgen_vtable {
-                IAllocator_Alloc: alloc,
-                IAllocator_AllocAligned: alloc_aligned,
-                IAllocator_Realloc: realloc,
-                IAllocator_ReallocAligned: realloc_aligned,
+                IAllocator_Alloc: member_sret(alloc as MemberAlloc),
+                IAllocator_AllocAligned: member_sret(alloc_aligned as MemberAllocAligned),
+                IAllocator_Realloc: member_sret(realloc as MemberRealloc),
+                IAllocator_ReallocAligned: member_sret(realloc_aligned as MemberReallocAligned),
                 IAllocator_Free: free,
                 IAllocator_sub_28: sub_28,
                 IAllocator_GetHandle: get_handle,

@@ -1,13 +1,31 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::{ManuallyDrop, size_of};
 use std::ptr;
 
 use crate::VoidPtr;
 use crate::raw::root::RED4ext as red;
 
-type NativeAllocator = red::Memory::IAllocator;
-type Allocation = red::Memory::AllocationResult;
+pub(crate) type NativeAllocator = red::Memory::IAllocator;
+pub(crate) type Allocation = red::Memory::AllocationResult;
+
+// MSVC x64 C++ member functions return structs via a hidden pointer passed after
+// `this`, while Rust's bindgen vtable fields use the C ABI's hidden-pointer-first
+// layout. Test mocks use the real member layout so the C++ bridge exercises it.
+pub(crate) type MemberAlloc = unsafe extern "C" fn(*const NativeAllocator, *mut Allocation, u64);
+pub(crate) type MemberAllocAligned =
+    unsafe extern "C" fn(*const NativeAllocator, *mut Allocation, u64, u32);
+pub(crate) type MemberRealloc =
+    unsafe extern "C" fn(*const NativeAllocator, *mut Allocation, *mut Allocation, u64);
+pub(crate) type MemberReallocAligned =
+    unsafe extern "C" fn(*const NativeAllocator, *mut Allocation, *mut Allocation, u64, u32);
+
+pub(crate) const fn member_sret<F, G>(f: F) -> G {
+    assert!(size_of::<F>() == size_of::<G>());
+    let f = ManuallyDrop::new(f);
+    unsafe { std::mem::transmute_copy(&f) }
+}
 
 thread_local! {
     static FREES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
@@ -36,25 +54,36 @@ unsafe extern "C" fn realloc_buffer(_: *const (), _: VoidPtr, _: u32, _: u32) ->
     ptr::null_mut()
 }
 
-unsafe extern "C" fn alloc(_: *const NativeAllocator, _: u64) -> Allocation {
-    Allocation::default()
+unsafe extern "C" fn alloc(_: *const NativeAllocator, out: *mut Allocation, _: u64) {
+    unsafe { out.write(Allocation::default()) };
 }
 
-unsafe extern "C" fn alloc_aligned(_: *const NativeAllocator, _: u64, _: u32) -> Allocation {
-    Allocation::default()
+unsafe extern "C" fn alloc_aligned(
+    _: *const NativeAllocator,
+    out: *mut Allocation,
+    _: u64,
+    _: u32,
+) {
+    unsafe { out.write(Allocation::default()) };
 }
 
-unsafe extern "C" fn realloc(_: *const NativeAllocator, _: *mut Allocation, _: u64) -> Allocation {
-    Allocation::default()
+unsafe extern "C" fn realloc(
+    _: *const NativeAllocator,
+    out: *mut Allocation,
+    _: *mut Allocation,
+    _: u64,
+) {
+    unsafe { out.write(Allocation::default()) };
 }
 
 unsafe extern "C" fn realloc_aligned(
     _: *const NativeAllocator,
+    out: *mut Allocation,
     _: *mut Allocation,
     _: u64,
     _: u32,
-) -> Allocation {
-    Allocation::default()
+) {
+    unsafe { out.write(Allocation::default()) };
 }
 
 unsafe extern "C" fn free_allocation(_: *const NativeAllocator, allocation: *mut Allocation) {
@@ -73,10 +102,10 @@ unsafe extern "C" fn get_handle(_: *const NativeAllocator) -> u32 {
 
 static ALLOCATOR_VTABLE: red::Memory::IAllocator__bindgen_vtable =
     red::Memory::IAllocator__bindgen_vtable {
-        IAllocator_Alloc: alloc,
-        IAllocator_AllocAligned: alloc_aligned,
-        IAllocator_Realloc: realloc,
-        IAllocator_ReallocAligned: realloc_aligned,
+        IAllocator_Alloc: member_sret(alloc as MemberAlloc),
+        IAllocator_AllocAligned: member_sret(alloc_aligned as MemberAllocAligned),
+        IAllocator_Realloc: member_sret(realloc as MemberRealloc),
+        IAllocator_ReallocAligned: member_sret(realloc_aligned as MemberReallocAligned),
         IAllocator_Free: free_allocation,
         IAllocator_sub_28: sub_28,
         IAllocator_GetHandle: get_handle,
@@ -116,15 +145,7 @@ thread_local! {
     static HEAP_ALLOCATIONS: RefCell<HashMap<usize, Layout>> = RefCell::new(HashMap::new());
 }
 
-unsafe extern "C" fn heap_alloc(_: *const NativeAllocator, size: u64) -> Allocation {
-    unsafe { heap_alloc_aligned(ptr::null(), size, 8) }
-}
-
-unsafe extern "C" fn heap_alloc_aligned(
-    _: *const NativeAllocator,
-    size: u64,
-    alignment: u32,
-) -> Allocation {
+fn heap_allocate(size: u64, alignment: u32) -> Allocation {
     let Ok(size) = usize::try_from(size) else {
         return Allocation::default();
     };
@@ -142,21 +163,36 @@ unsafe extern "C" fn heap_alloc_aligned(
     }
 }
 
+unsafe extern "C" fn heap_alloc(_: *const NativeAllocator, out: *mut Allocation, size: u64) {
+    unsafe { out.write(heap_allocate(size, 8)) };
+}
+
+unsafe extern "C" fn heap_alloc_aligned(
+    _: *const NativeAllocator,
+    out: *mut Allocation,
+    size: u64,
+    alignment: u32,
+) {
+    unsafe { out.write(heap_allocate(size, alignment)) };
+}
+
 unsafe extern "C" fn heap_realloc(
     _: *const NativeAllocator,
+    out: *mut Allocation,
     _: *mut Allocation,
     _: u64,
-) -> Allocation {
-    Allocation::default()
+) {
+    unsafe { out.write(Allocation::default()) };
 }
 
 unsafe extern "C" fn heap_realloc_aligned(
     _: *const NativeAllocator,
+    out: *mut Allocation,
     _: *mut Allocation,
     _: u64,
     _: u32,
-) -> Allocation {
-    Allocation::default()
+) {
+    unsafe { out.write(Allocation::default()) };
 }
 
 unsafe extern "C" fn heap_free(_: *const NativeAllocator, allocation: *mut Allocation) {
@@ -176,10 +212,10 @@ unsafe extern "C" fn heap_get_handle(_: *const NativeAllocator) -> u32 {
 
 static HEAP_ALLOCATOR_VTABLE: red::Memory::IAllocator__bindgen_vtable =
     red::Memory::IAllocator__bindgen_vtable {
-        IAllocator_Alloc: heap_alloc,
-        IAllocator_AllocAligned: heap_alloc_aligned,
-        IAllocator_Realloc: heap_realloc,
-        IAllocator_ReallocAligned: heap_realloc_aligned,
+        IAllocator_Alloc: member_sret(heap_alloc as MemberAlloc),
+        IAllocator_AllocAligned: member_sret(heap_alloc_aligned as MemberAllocAligned),
+        IAllocator_Realloc: member_sret(heap_realloc as MemberRealloc),
+        IAllocator_ReallocAligned: member_sret(heap_realloc_aligned as MemberReallocAligned),
         IAllocator_Free: heap_free,
         IAllocator_sub_28: heap_sub_28,
         IAllocator_GetHandle: heap_get_handle,

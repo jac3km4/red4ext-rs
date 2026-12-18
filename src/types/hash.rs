@@ -370,6 +370,9 @@ mod tests {
     use red::Memory::{AllocationResult, IAllocator as RawAllocator, IAllocator__bindgen_vtable};
 
     use super::*;
+    use crate::test_support::{
+        MemberAlloc, MemberAllocAligned, MemberRealloc, MemberReallocAligned, member_sret,
+    };
 
     #[test]
     fn u64_hash_matches_sdk_fnv1a32_bytes() {
@@ -407,29 +410,36 @@ mod tests {
         static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
     }
 
-    unsafe extern "C" fn alloc(_: *const RawAllocator, _: u64) -> AllocationResult {
-        AllocationResult::default()
+    unsafe extern "C" fn alloc(_: *const RawAllocator, out: *mut AllocationResult, _: u64) {
+        unsafe { out.write(AllocationResult::default()) };
     }
 
-    unsafe extern "C" fn alloc_aligned(_: *const RawAllocator, _: u64, _: u32) -> AllocationResult {
-        AllocationResult::default()
+    unsafe extern "C" fn alloc_aligned(
+        _: *const RawAllocator,
+        out: *mut AllocationResult,
+        _: u64,
+        _: u32,
+    ) {
+        unsafe { out.write(AllocationResult::default()) };
     }
 
     unsafe extern "C" fn realloc(
         _: *const RawAllocator,
+        out: *mut AllocationResult,
         _: *mut AllocationResult,
         _: u64,
-    ) -> AllocationResult {
-        AllocationResult::default()
+    ) {
+        unsafe { out.write(AllocationResult::default()) };
     }
 
     unsafe extern "C" fn realloc_aligned(
         _: *const RawAllocator,
+        out: *mut AllocationResult,
         _: *mut AllocationResult,
         _: u64,
         _: u32,
-    ) -> AllocationResult {
-        AllocationResult::default()
+    ) {
+        unsafe { out.write(AllocationResult::default()) };
     }
 
     unsafe extern "C" fn free(_: *const RawAllocator, allocation: *mut AllocationResult) {
@@ -444,10 +454,10 @@ mod tests {
     }
 
     static VTABLE: IAllocator__bindgen_vtable = IAllocator__bindgen_vtable {
-        IAllocator_Alloc: alloc,
-        IAllocator_AllocAligned: alloc_aligned,
-        IAllocator_Realloc: realloc,
-        IAllocator_ReallocAligned: realloc_aligned,
+        IAllocator_Alloc: member_sret(alloc as MemberAlloc),
+        IAllocator_AllocAligned: member_sret(alloc_aligned as MemberAllocAligned),
+        IAllocator_Realloc: member_sret(realloc as MemberRealloc),
+        IAllocator_ReallocAligned: member_sret(realloc_aligned as MemberReallocAligned),
         IAllocator_Free: free,
         IAllocator_sub_28: sub_28,
         IAllocator_GetHandle: get_handle,

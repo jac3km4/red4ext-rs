@@ -58,4 +58,5 @@ RED4ext::Variant
 RED4ext::WeakHandle
 RED4ext::v1::EMainReason
 RED4ext::OpcodeHandlers
+red4ext_rs_allocator_alloc_aligned
 red4ext_rs_destroy_resource_ref

@@ -45,12 +45,12 @@ impl IAllocator {
     #[inline]
     pub unsafe fn alloc_aligned<T>(&self, size: u32, alignment: u32) -> *mut T {
         unsafe {
-            let result = ((*self.0.vtable_).IAllocator_AllocAligned)(
-                &self.0 as *const _,
+            crate::raw::root::red4ext_rs_allocator_alloc_aligned(
+                ptr::from_ref(&self.0),
                 size as u64,
                 alignment,
-            );
-            result.memory.cast()
+            )
+            .cast()
         }
     }
 }

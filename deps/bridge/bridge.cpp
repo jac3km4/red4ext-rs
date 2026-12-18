@@ -92,6 +92,12 @@ static_assert(offsetof(ErasedToken, resource) == offsetof(DerivedToken, resource
 static_assert(offsetof(ErasedToken, self) == offsetof(DerivedToken, self));
 }
 
+extern "C" void* red4ext_rs_allocator_alloc_aligned(
+    const RED4ext::Memory::IAllocator* allocator, uint64_t size, uint32_t alignment) noexcept
+{
+    return allocator->AllocAligned(size, alignment).memory;
+}
+
 extern "C" void red4ext_rs_destroy_resource_ref(void* resource_ref) noexcept
 {
     std::destroy_at(static_cast<ErasedResourceRef*>(resource_ref));
