@@ -63,12 +63,12 @@ impl From<&CStr> for RedString {
 impl From<&str> for RedString {
     #[inline]
     fn from(value: &str) -> Self {
+        assert!(
+            value.len() <= 0x3FFF_FFFF,
+            "RedString length exceeds 30-bit SDK limit"
+        );
         Self(unsafe {
-            red::CString::new2(
-                value.as_ptr() as *const i8,
-                value.len() as u32,
-                ptr::null_mut(),
-            )
+            red::CString::new2(value.as_ptr().cast(), value.len() as u32, ptr::null_mut())
         })
     }
 }
@@ -84,7 +84,7 @@ impl From<CString> for RedString {
 impl From<String> for RedString {
     #[inline]
     fn from(value: String) -> Self {
-        RedString::from(crate::truncated_cstring(value))
+        Self::from(value.split('\0').next().unwrap_or(""))
     }
 }
 

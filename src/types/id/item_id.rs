@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 use super::TweakDbId;
 use crate::raw::root::RED4ext as red;
@@ -56,6 +57,28 @@ impl ItemId {
     }
 }
 
+impl PartialEq for ItemId {
+    fn eq(&self, other: &Self) -> bool {
+        self.tdbid() == other.tdbid()
+            && self.0.rngSeed == other.0.rngSeed
+            && self.0.uniqueCounter == other.0.uniqueCounter
+            && self.0.structure == other.0.structure
+            && self.0.flags == other.0.flags
+    }
+}
+
+impl Eq for ItemId {}
+
+impl Hash for ItemId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Hash::hash(&self.tdbid(), state);
+        self.0.rngSeed.hash(state);
+        self.0.uniqueCounter.hash(state);
+        self.0.structure.hash(state);
+        self.0.flags.hash(state);
+    }
+}
+
 impl fmt::Debug for ItemId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ItemId")
@@ -67,7 +90,7 @@ impl fmt::Debug for ItemId {
 }
 
 /// Item structure classification. Unknown byte values convert to `Invalid`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(u8)]
 pub enum GamedataItemStructure {
     /// Blueprint-stackable structure, used by [`ItemId::new_from`].
@@ -99,7 +122,7 @@ impl From<u8> for GamedataItemStructure {
 /// `None` represents zero; unknown byte values also convert to `None`.
 ///
 /// SDK: [game::EItemIDFlag](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Scripting/Natives/Generated/game/EItemIDFlag.hpp).
-#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(u8)]
 pub enum GameEItemIdFlag {
     /// No recognized flag.
@@ -132,5 +155,26 @@ mod tests {
         assert_eq!(ItemId::new_from(V0).tdbid(), V0);
         assert!(ItemId::new_from(V0).is_of_tdbid(V0));
         assert!(ItemId::new_from(V0).is_of_tdbid(V1).not());
+        assert_eq!(ItemId::new_from(V0), ItemId::new_from(V0));
+        assert_ne!(ItemId::new_from(V0), ItemId::new_from(V1));
+    }
+
+    #[test]
+    fn enum_conversions_cover_unknown_values() {
+        use super::{GameEItemIdFlag, GamedataItemStructure};
+
+        for (byte, expected) in [
+            (0, GamedataItemStructure::BlueprintStackable),
+            (1, GamedataItemStructure::Stackable),
+            (2, GamedataItemStructure::Unique),
+            (3, GamedataItemStructure::Count),
+            (4, GamedataItemStructure::Invalid),
+            (255, GamedataItemStructure::Invalid),
+        ] {
+            assert_eq!(GamedataItemStructure::from(byte), expected);
+        }
+        assert_eq!(GameEItemIdFlag::from(0), GameEItemIdFlag::None);
+        assert_eq!(GameEItemIdFlag::from(1), GameEItemIdFlag::Preview);
+        assert_eq!(GameEItemIdFlag::from(255), GameEItemIdFlag::None);
     }
 }

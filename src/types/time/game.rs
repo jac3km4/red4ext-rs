@@ -246,10 +246,11 @@ impl TryFrom<chrono::DateTime<chrono::Utc>> for GameTime {
     type Error = chrono::format::ParseErrorKind;
 
     fn try_from(value: chrono::DateTime<chrono::Utc>) -> Result<Self, Self::Error> {
-        if value < cyberpunk_epoch() {
+        let epoch = cyberpunk_epoch().to_utc();
+        if value < epoch {
             return Err(chrono::format::ParseErrorKind::OutOfRange);
         }
-        let seconds = u32::try_from(value.timestamp() - cyberpunk_epoch().timestamp())
+        let seconds = u32::try_from(value.timestamp() - epoch.timestamp())
             .map_err(|_| chrono::format::ParseErrorKind::OutOfRange)?;
         Ok(Self::from(seconds))
     }
@@ -274,35 +275,36 @@ impl chrono::Timelike for GameTime {
     }
 
     fn with_hour(&self, hour: u32) -> Option<Self> {
-        if (0..=23).contains(&hour) {
-            let mut copy = *self;
-            unsafe { copy.0.SetHour(hour) };
-            return Some(copy);
-        }
-        None
+        self.with_components(hour, self.minute(), self.second())
     }
 
     fn with_minute(&self, min: u32) -> Option<Self> {
-        if (0..=59).contains(&min) {
-            let mut copy = *self;
-            unsafe { copy.0.SetMinute(min) };
-            return Some(copy);
-        }
-        None
+        self.with_components(self.hour(), min, self.second())
     }
 
     fn with_second(&self, sec: u32) -> Option<Self> {
-        if (0..=59).contains(&sec) {
-            let mut copy = *self;
-            unsafe { copy.0.SetSecond(sec) };
-            return Some(copy);
-        }
-        None
+        self.with_components(self.hour(), self.minute(), sec)
     }
 
     /// Returns `Some(*self)` for zero, and `None` for non-zero: game time has no subsecond component.
     fn with_nanosecond(&self, nano: u32) -> Option<Self> {
         (nano == 0).then_some(*self)
+    }
+}
+
+#[cfg(feature = "chrono")]
+impl GameTime {
+    fn with_components(&self, hour: u32, minute: u32, second: u32) -> Option<Self> {
+        if hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        let total = self
+            .day()
+            .checked_mul(86_400)?
+            .checked_add(hour.checked_mul(3_600)?)?
+            .checked_add(minute.checked_mul(60)?)?
+            .checked_add(second)?;
+        Some(Self::from(total))
     }
 }
 
@@ -399,5 +401,24 @@ mod tests {
         assert_eq!(base.hour(), 0);
         assert_eq!(base.minute(), 1);
         assert_eq!(base.second(), 6);
+    }
+
+    #[test]
+    #[cfg(feature = "chrono")]
+    fn chrono_setters_do_not_wrap() {
+        use chrono::Timelike;
+
+        let max = GameTime::from(u32::MAX);
+        assert_eq!(max.with_hour(23), None);
+        assert_eq!(max.with_minute(59), None);
+        assert_eq!(max.with_second(59), None);
+        assert_eq!(max.with_hour(24), None);
+        assert_eq!(max.with_minute(60), None);
+        assert_eq!(max.with_second(60), None);
+
+        let time = GameTime::new(1, 2, 3, 4);
+        assert_eq!(time.with_hour(23).unwrap().hour(), 23);
+        assert_eq!(time.with_minute(59).unwrap().minute(), 59);
+        assert_eq!(time.with_second(59).unwrap().second(), 59);
     }
 }

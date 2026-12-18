@@ -16,13 +16,10 @@ use crate::{FromRepr, VoidPtr};
 pub struct StackFrame(red::CStackFrame);
 
 impl StackFrame {
-    /// Borrows the current function metadata.
-    ///
-    /// Use only on a frame with valid function metadata, such as a scripted frame;
-    /// the native pointer is not checked for null.
+    /// Borrows the current function metadata, or returns `None` for a native frame.
     #[inline]
-    pub fn func(&self) -> &Function {
-        unsafe { &*(self.0.func as *const Function) }
+    pub fn func(&self) -> Option<&Function> {
+        unsafe { (self.0.func as *const Function).as_ref() }
     }
 
     /// Returns the parent stack frame.

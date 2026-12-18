@@ -185,7 +185,8 @@ pub trait Pool {
     fn vault() -> *mut red::Memory::Vault {
         Self::vault_cache()
             .get_or_try_init(|| {
-                NonZeroUsize::new(unsafe { vault_get(fnv1a32(Self::NAME)) as _ }).ok_or(())
+                NonZeroUsize::new(unsafe { vault_get(fnv1a32(Self::NAME.as_bytes())) as _ })
+                    .ok_or(())
             })
             .expect("should resolve vault")
             .get() as _

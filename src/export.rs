@@ -353,12 +353,76 @@ macro_rules! exports {
     [] => { $crate::ExportNil }
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __methods_parse {
+    (@list [$($out:tt)*]) => {
+        [$($out)*]
+    };
+    (@list [$($out:tt)*] $($flags:ident)* $name:literal => $($rest:tt)*) => {
+        $crate::__methods_path!(@acc [$($out)*] [$($flags)*] ($name) [] $($rest)*)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __methods_path {
+    (@acc [$($out:tt)*] [$($flags:ident)*] ($name:literal) [$($path:tt)*] , $($rest:tt)*) => {
+        $crate::__methods_parse!(@list
+            [$($out)* $crate::method!($($flags)* $name, $($path)*),]
+            $($rest)*
+        )
+    };
+    (@acc [$($out:tt)*] [$($flags:ident)*] ($name:literal) [$($path:tt)*]) => {
+        $crate::__methods_parse!(@list
+            [$($out)* $crate::method!($($flags)* $name, $($path)*),]
+        )
+    };
+    (@acc [$($out:tt)*] [$($flags:ident)*] ($name:literal) [$($path:tt)*] $tok:tt $($rest:tt)*) => {
+        $crate::__methods_path!(@acc
+            [$($out)*] [$($flags)*] ($name) [$($path)* $tok] $($rest)*
+        )
+    };
+}
+
 /// Builds an instance-method slice for [`ClassExportBuilder::methods`].
 /// Entries use `c"Name" => Type::method`, optionally prefixed with `event` or `final`.
 #[macro_export]
 macro_rules! methods {
-    [$( $($mod:ident)* $name:literal => $ty:ident::$id:ident),*$(,)?] => {
-        const { &[$($crate::method!($($mod)* $name, $ty::$id)),*] }
+    [$($tt:tt)*] => {
+        const { &$crate::__methods_parse!(@list [] $($tt)*) }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __static_methods_path {
+    (@acc [$($out:tt)*] ($name:literal) [$($path:tt)*] , $($rest:tt)*) => {
+        $crate::__static_methods_parse!(@list
+            [$($out)* $crate::global!($name, $($path)*),]
+            $($rest)*
+        )
+    };
+    (@acc [$($out:tt)*] ($name:literal) [$($path:tt)*]) => {
+        $crate::__static_methods_parse!(@list
+            [$($out)* $crate::global!($name, $($path)*),]
+        )
+    };
+    (@acc [$($out:tt)*] ($name:literal) [$($path:tt)*] $tok:tt $($rest:tt)*) => {
+        $crate::__static_methods_path!(@acc
+            [$($out)*] ($name) [$($path)* $tok] $($rest)*
+        )
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __static_methods_parse {
+    (@list [$($out:tt)*]) => {
+        [$($out)*]
+    };
+    (@list [$($out:tt)*] $name:literal => $($rest:tt)*) => {
+        $crate::__static_methods_path!(@acc [$($out)*] ($name) [] $($rest)*)
     };
 }
 
@@ -366,7 +430,7 @@ macro_rules! methods {
 /// Entries use `c"Name" => Type::function`.
 #[macro_export]
 macro_rules! static_methods {
-    [$( $($mod:ident)* $name:literal => $ty:ident::$id:ident),*$(,)?] => {
-        const { &[$($crate::global!($($mod)* $name, $ty::$id)),*] }
+    [$($tt:tt)*] => {
+        const { &$crate::__static_methods_parse!(@list [] $($tt)*) }
     };
 }

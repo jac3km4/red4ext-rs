@@ -23,7 +23,8 @@ impl Example {
 }
 
 sdk::hooks! {
-    static ADD_HOOK: fn(a: i32, b: i32) -> i32;
+    pub static ADD_HOOK: fn(a: i32, b: i32) -> i32;
+    static VOID_HOOK: fn(value: i32,);
 }
 
 #[test]
@@ -38,8 +39,8 @@ fn qualified_macros_need_no_macro_imports() {
     let static_methods = sdk::static_methods![c"Add" => Example::add];
     assert_eq!(methods.len(), 1);
     assert_eq!(static_methods.len(), 1);
-    // Read the static pointer without attaching a hook or accessing the game.
-    assert!(!unsafe { ADD_HOOK }.is_null());
+    // Reference the hook statics without attaching or accessing the game.
+    let _ = std::hint::black_box((&ADD_HOOK, &VOID_HOOK));
 }
 
 impl Example {

@@ -7,9 +7,17 @@ use crate::raw::root::RED4ext as red;
 /// Opaque typed curve data.
 ///
 /// `T` identifies the curve's value type; point access and evaluation are not exposed.
+/// Drop releases the curve's owned buffer through its native allocator, if present.
 ///
 /// SDK: [CurveData](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/NativeTypes.hpp).
 pub struct Curve<T>(red::CurveData, PhantomData<T>);
+
+impl<T> Drop for Curve<T> {
+    fn drop(&mut self) {
+        // CurveData's implicit SDK destructor destroys its RawBuffer member.
+        unsafe { self.0.buffer.destruct() }
+    }
+}
 
 #[derive(Debug)]
 #[repr(C, align(8))]

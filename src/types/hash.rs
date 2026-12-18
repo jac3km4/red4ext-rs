@@ -48,8 +48,8 @@ impl<K, V> RedHashMap<K, V> {
         {
             return Some(mem::replace(slot, value));
         }
-        if self.size() + 1 > self.capacity() {
-            self.realloc((self.capacity() + self.capacity() / 2).max(4));
+        if let Some(capacity) = next_capacity(self.size(), self.capacity()) {
+            self.realloc(capacity);
         }
         let (node_list, index_table) = self.split_mut();
         Self::push_node(node_list, index_table, hash, key, value);
@@ -104,19 +104,20 @@ impl<K, V> RedHashMap<K, V> {
     }
 
     fn realloc(&mut self, new_capacity: u32) {
-        let align = mem::align_of::<red::HashMap_Node<K, V>>().max(8);
-        let new_cap_bytes = new_capacity as usize
-            * (mem::size_of::<red::HashMap_Node<K, V>>() + mem::size_of::<u32>());
-        let mem: *mut red::HashMap_Node<K, V> = unsafe {
-            self.allocator()
-                .alloc_aligned(new_cap_bytes as _, align as _)
-        };
+        assert!(
+            new_capacity > self.capacity(),
+            "RedHashMap capacity must grow"
+        );
+        let (new_cap_bytes, align) = allocation_layout::<K, V>(new_capacity);
+        let mem: *mut red::HashMap_Node<K, V> =
+            unsafe { self.allocator().alloc_aligned(new_cap_bytes, align) };
         assert!(!mem.is_null(), "allocation failed in RedHashMap::realloc");
 
         let mut node_list = red::HashMap_NodeList {
             nodes: mem,
             capacity: new_capacity,
-            stride: mem::size_of::<red::HashMap_Node<K, V>>() as _,
+            stride: u32::try_from(mem::size_of::<red::HashMap_Node<K, V>>())
+                .expect("RedHashMap node size exceeds u32"),
             ..Default::default()
         };
 
@@ -236,6 +237,21 @@ impl<K, V> Drop for RedHashMap<K, V> {
         if self.capacity() == 0 {
             return;
         }
+        struct FreeNodes<'a, K, V> {
+            allocator: &'a IAllocator,
+            nodes: *mut red::HashMap_Node<K, V>,
+        }
+
+        impl<K, V> Drop for FreeNodes<'_, K, V> {
+            fn drop(&mut self) {
+                unsafe { self.allocator.free(self.nodes) };
+            }
+        }
+
+        let guard = FreeNodes {
+            allocator: self.allocator(),
+            nodes: self.0.nodeList.nodes,
+        };
         for &index in self.indexes() {
             let mut cur = index;
             while cur != INVALID_INDEX {
@@ -246,8 +262,31 @@ impl<K, V> Drop for RedHashMap<K, V> {
                 }
             }
         }
-        unsafe { self.allocator().free(self.0.nodeList.nodes) };
+        drop(guard);
     }
+}
+
+fn next_capacity(size: u32, capacity: u32) -> Option<u32> {
+    let required = size.checked_add(1).expect("RedHashMap capacity overflow");
+    if required <= capacity {
+        None
+    } else {
+        Some(required.max(capacity.saturating_add(capacity / 2).max(4)))
+    }
+}
+
+fn allocation_layout<K, V>(capacity: u32) -> (u32, u32) {
+    let node_size = mem::size_of::<red::HashMap_Node<K, V>>();
+    let stride = node_size
+        .checked_add(mem::size_of::<u32>())
+        .expect("RedHashMap node stride overflow");
+    let bytes = (capacity as usize)
+        .checked_mul(stride)
+        .expect("RedHashMap allocation size overflow");
+    let bytes = u32::try_from(bytes).expect("RedHashMap allocation size exceeds u32");
+    let align = u32::try_from(mem::align_of::<red::HashMap_Node<K, V>>().max(8))
+        .expect("RedHashMap alignment exceeds u32");
+    (bytes, align)
 }
 
 impl<'a, K, V> IntoIterator for &'a RedHashMap<K, V> {
@@ -319,11 +358,7 @@ impl Hash for u64 {
     #[inline]
     fn hash(&self) -> u32 {
         // SDK HashMapHash<uint64_t> hashes all eight bytes in native order.
-        self.to_ne_bytes()
-            .into_iter()
-            .fold(0x811C_9DC5, |hash, byte| {
-                (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-            })
+        crate::fnv1a32(&self.to_ne_bytes())
     }
 }
 
@@ -588,5 +623,18 @@ mod tests {
         assert_eq!(fixture.map.iter().count(), 0);
         drop(fixture);
         EVENTS.with_borrow(|events| assert!(events.is_empty()));
+    }
+
+    #[test]
+    fn growth_and_layout_are_checked() {
+        assert_eq!(next_capacity(0, 0), Some(4));
+        assert_eq!(next_capacity(3, 4), None);
+        assert_eq!(next_capacity(4, 4), Some(6));
+        assert_eq!(next_capacity(5, 6), Some(9));
+        assert!(std::panic::catch_unwind(|| next_capacity(u32::MAX, u32::MAX)).is_err());
+        let (bytes, align) = allocation_layout::<u32, u32>(2);
+        assert!(bytes > 0);
+        assert!(align >= 8);
+        assert!(std::panic::catch_unwind(|| allocation_layout::<u64, u64>(u32::MAX)).is_err());
     }
 }

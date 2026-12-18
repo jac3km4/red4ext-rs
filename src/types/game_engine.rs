@@ -1,5 +1,3 @@
-use std::mem;
-
 use super::{IScriptable, Ref, Type};
 use crate::class::{ScriptClass, class_kind};
 use crate::raw::root::RED4ext as red;
@@ -49,8 +47,9 @@ impl NativeGameInstance {
         if instance.is_null() {
             return Ref::default();
         }
-        let instance: &WeakRef<ScriptableSystem> =
-            unsafe { mem::transmute(&(*instance)._base.ref_) };
+        let instance: &WeakRef<ScriptableSystem> = unsafe {
+            &*std::ptr::from_ref(&(*instance)._base.ref_).cast::<WeakRef<ScriptableSystem>>()
+        };
         instance.clone().upgrade().unwrap_or_default()
     }
 
@@ -118,7 +117,7 @@ unsafe impl ScriptClass for ScriptableSystem {
 
 impl AsRef<IScriptable> for ScriptableSystem {
     fn as_ref(&self) -> &IScriptable {
-        unsafe { mem::transmute(&self.0._base._base) }
+        unsafe { &*std::ptr::from_ref(&self.0._base._base).cast::<IScriptable>() }
     }
 }
 
@@ -138,13 +137,13 @@ impl IUpdatableSystem {
     #[inline]
     /// Borrows the system's native virtual table.
     pub fn vft(&self) -> &IUpdatableSystemVft {
-        unsafe { mem::transmute::<&IScriptableVft, &IUpdatableSystemVft>(self.0.vft()) }
+        unsafe { &*std::ptr::from_ref(self.0.vft()).cast::<IUpdatableSystemVft>() }
     }
 }
 
 impl AsRef<IScriptable> for IUpdatableSystem {
     fn as_ref(&self) -> &IScriptable {
-        unsafe { mem::transmute(&self.0) }
+        &self.0
     }
 }
 
@@ -167,13 +166,13 @@ impl IGameSystem {
     #[inline]
     /// Borrows the system's native virtual table.
     pub fn vft(&self) -> &IGameSystemVft {
-        unsafe { mem::transmute::<&IUpdatableSystemVft, &IGameSystemVft>(self.base.vft()) }
+        unsafe { &*std::ptr::from_ref(self.base.vft()).cast::<IGameSystemVft>() }
     }
 }
 
 impl AsRef<IScriptable> for IGameSystem {
     fn as_ref(&self) -> &IScriptable {
-        unsafe { mem::transmute(&self.base.0) }
+        self.base.as_ref()
     }
 }
 

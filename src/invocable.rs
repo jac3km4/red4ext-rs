@@ -254,9 +254,17 @@ pub struct FunctionType {
 impl FunctionType {
     fn initialize_func(&self, func: &mut Function) {
         for &arg in self.args {
-            func.add_param(arg, c"", false, false);
+            crate::check_invariant(
+                func.add_param(arg, c"", false, false),
+                "failed to add parameter type to RTTI function",
+            );
         }
-        func.set_return_type(self.ret);
+        if self.ret != CName::new("Void") {
+            crate::check_invariant(
+                func.set_return_type(self.ret),
+                "failed to set return type on RTTI function",
+            );
+        }
     }
 }
 
@@ -400,6 +408,48 @@ macro_rules! global {
     }};
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __method_flags {
+    (@parse [$($flags:ident)*] event $($rest:tt)+) => {
+        $crate::__method_flags!(@parse [$($flags)* with_is_event] $($rest)+)
+    };
+    (@parse [$($flags:ident)*] final $($rest:tt)+) => {
+        $crate::__method_flags!(@parse [$($flags)* with_is_final] $($rest)+)
+    };
+    (@parse [$($flags:ident)*] $name:literal, $($path:tt)+) => {
+        $crate::__method_parse!(@parse ($name) [$($flags)*] [] $($path)+)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __method_parse {
+    (@parse ($name:literal) [$($flags:ident)*] [] $first:ident :: $($rest:tt)+) => {
+        $crate::__method_parse!(@parse ($name) [$($flags)*] [$first] $($rest)+)
+    };
+    (@parse ($name:literal) [$($flags:ident)*] [$($owner:ident)::+] $seg:ident :: $($rest:tt)+) => {
+        $crate::__method_parse!(@parse ($name) [$($flags)*] [$($owner)::+ :: $seg] $($rest)+)
+    };
+    (@parse ($name:literal) [$($flags:ident)*] [$($owner:ident)::+] $id:ident) => {{
+        unsafe extern "C" fn native_impl(
+            ctx: *mut $($owner)::+,
+            frame: &mut $crate::types::StackFrame,
+            ret: $crate::VoidPtr,
+            _unk: i64,
+        ) {
+            let out = unsafe { (ret as *mut ::std::mem::MaybeUninit<_>).as_mut() };
+            if !ctx.is_aligned() { return; }
+            let Some(ctx) = (unsafe { ctx.as_ref() }) else { return };
+            $crate::MethodInvocable::invoke($($owner)::+ :: $id, ctx, frame, out);
+            unsafe { frame.step() };
+        }
+
+        $crate::MethodMetadata::new($name, native_impl, &$($owner)::+ :: $id)
+            $(.$flags())*
+    }};
+}
+
 /// Creates metadata for an instance method on a native [`ScriptClass`].
 /// The method takes `&self`; use interior mutability for field changes.
 /// Prefix the name with `event` or `final` to set the corresponding method flag.
@@ -419,29 +469,9 @@ macro_rules! global {
 /// [`methods!`](crate::methods) macro.
 #[macro_export]
 macro_rules! method {
-    ($name:literal, $ty:ident::$id:ident $($mods:ident)*) => {{
-        unsafe extern "C" fn native_impl(
-            ctx: *mut $ty,
-            frame: &mut $crate::types::StackFrame,
-            ret: $crate::VoidPtr,
-            _unk: i64,
-        ) {
-            let out = unsafe { (ret as *mut ::std::mem::MaybeUninit<_>).as_mut() };
-            if !ctx.is_aligned() { return; }
-            let Some(ctx) = (unsafe { ctx.as_ref() }) else { return };
-            $crate::MethodInvocable::invoke($ty::$id, ctx, frame, out);
-            unsafe { frame.step() };
-        }
-
-        $crate::MethodMetadata::new($name, native_impl, &$ty::$id)
-            $(.$mods())?
-    }};
-    (event $name:literal, $ty:ident::$id:ident $($mods:ident)*) => {
-        $crate::method!($name, $ty::$id with_is_event $($mods)*)
+    ($($tt:tt)*) => {
+        $crate::__method_flags!(@parse [] $($tt)*)
     };
-    (final $name:literal, $ty:ident::$id:ident $($mods:ident)*) => {
-        $crate::method!($name, $ty::$id with_is_final $($mods)*)
-    }
 }
 
 /// Calls a reflected function using stack arguments.
@@ -470,7 +500,7 @@ macro_rules! method {
 /// ```
 #[macro_export]
 macro_rules! call {
-    ($cls_name:literal :: $fn_name:literal ($( $args:expr ),*) -> $rett:ty) => {
+    ($cls_name:literal :: $fn_name:literal ($( $args:expr ),* $(,)?) -> $rett:ty) => {
         (|| {
             let rtti = $crate::RttiSystem::get();
             let ctx = rtti
@@ -478,14 +508,16 @@ macro_rules! call {
                 .ok_or($crate::InvokeError::ClassNotFound($cls_name))?;
             rtti
                 .resolve_static_method_by_full_name(::std::concat!($cls_name, "::", $fn_name))
-                .ok_or($crate::InvokeError::FunctionNotFound($fn_name))?
+                .ok_or($crate::InvokeError::FunctionNotFound(::std::concat!(
+                    $cls_name, "::", $fn_name
+                )))?
                 .execute::<_, $rett>(
                     unsafe { ctx.instance() }.map(::std::convert::AsRef::as_ref),
                     ($( $crate::IntoRepr::into_repr($args), )*)
                 )
         })()
     };
-    ($fn_name:literal ($( $args:expr ),*) -> $rett:ty) => {
+    ($fn_name:literal ($( $args:expr ),* $(,)?) -> $rett:ty) => {
         (|| {
             $crate::RttiSystem::get()
                 .get_function($crate::types::CName::new($fn_name))
@@ -493,7 +525,7 @@ macro_rules! call {
                 .execute::<_, $rett>(None, ($( $crate::IntoRepr::into_repr($args), )*))
         })()
     };
-    ($this:expr, $fn_name:literal ($( $args:expr ),*) -> $rett:ty) => {
+    ($this:expr, $fn_name:literal ($( $args:expr ),* $(,)?) -> $rett:ty) => {
         (|| {
             let receiver = $crate::AsReceiver::as_receiver(&$this)?;
             $crate::types::IScriptable::class(receiver)
@@ -613,7 +645,7 @@ mod handler_tests {
         // CStackFrame is plain pointer/integer/bool storage. The no-argument
         // handler only advances code and never reads the null metadata fields.
         let mut raw: crate::raw::root::RED4ext::CStackFrame = unsafe { std::mem::zeroed() };
-        let mut code = [0i8; 2];
+        let mut code = [0 as std::ffi::c_char; 2];
         raw.code = code.as_mut_ptr();
         let frame = unsafe { &mut *std::ptr::from_mut(&mut raw).cast::<StackFrame>() };
         let mut result = MaybeUninit::<i32>::uninit();

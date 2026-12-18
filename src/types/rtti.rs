@@ -1,6 +1,7 @@
 use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fmt, iter, mem, ptr, slice};
 
 use super::{
@@ -80,7 +81,7 @@ impl Type {
     #[inline]
     pub fn as_class(&self) -> Option<&Class> {
         if self.kind().is_class() {
-            Some(unsafe { mem::transmute::<&red::rtti::IType, &Class>(&self.0) })
+            Some(unsafe { &*ptr::from_ref(&self.0).cast::<Class>() })
         } else {
             None
         }
@@ -90,7 +91,7 @@ impl Type {
     #[inline]
     pub fn as_class_mut(&mut self) -> Option<&mut Class> {
         if self.kind().is_class() {
-            Some(unsafe { mem::transmute::<&mut red::rtti::IType, &mut Class>(&mut self.0) })
+            Some(unsafe { &mut *ptr::from_mut(&mut self.0).cast::<Class>() })
         } else {
             None
         }
@@ -100,33 +101,56 @@ impl Type {
     #[inline]
     pub fn as_array(&self) -> Option<&ArrayType> {
         if self.kind().is_array() {
-            Some(unsafe { mem::transmute::<&red::rtti::IType, &ArrayType>(&self.0) })
+            Some(unsafe { &*ptr::from_ref(&self.0).cast::<ArrayType>() })
         } else {
             None
         }
     }
 
     /// Selects a borrowed, type-specific metadata view using this type's category.
-    #[allow(clippy::missing_transmute_annotations)]
     pub fn tagged(&self) -> TaggedType<'_> {
         match self.kind() {
             TypeKind::Name => TaggedType::Name,
             TypeKind::Fundamental => TaggedType::Fundamental,
-            TypeKind::Class => TaggedType::Class(unsafe { mem::transmute(&self.0) }),
-            TypeKind::Array => TaggedType::Array(unsafe { mem::transmute(&self.0) }),
+            TypeKind::Class => {
+                TaggedType::Class(unsafe { &*ptr::from_ref(&self.0).cast::<Class>() })
+            }
+            TypeKind::Array => {
+                TaggedType::Array(unsafe { &*ptr::from_ref(&self.0).cast::<ArrayType>() })
+            }
             TypeKind::Simple => TaggedType::Simple,
-            TypeKind::Enum => TaggedType::Enum(unsafe { mem::transmute(&self.0) }),
-            TypeKind::StaticArray => TaggedType::StaticArray(unsafe { mem::transmute(&self.0) }),
-            TypeKind::NativeArray => TaggedType::NativeArray(unsafe { mem::transmute(&self.0) }),
-            TypeKind::Pointer => TaggedType::Pointer(unsafe { mem::transmute(&self.0) }),
-            TypeKind::Ref => TaggedType::Ref(unsafe { mem::transmute(&self.0) }),
-            TypeKind::WeakRef => TaggedType::WeakRef(unsafe { mem::transmute(&self.0) }),
-            TypeKind::ResourceRef => TaggedType::ResourceRef(unsafe { mem::transmute(&self.0) }),
-            TypeKind::RaRef => TaggedType::RaRef(unsafe { mem::transmute(&self.0) }),
-            TypeKind::BitField => TaggedType::BitField(unsafe { mem::transmute(&self.0) }),
-            TypeKind::Curve => TaggedType::Curve(unsafe { mem::transmute(&self.0) }),
-            TypeKind::ScriptRef => TaggedType::ScriptRef(unsafe { mem::transmute(&self.0) }),
-            TypeKind::FixedArray => TaggedType::FixedArray(unsafe { mem::transmute(&self.0) }),
+            TypeKind::Enum => TaggedType::Enum(unsafe { &*ptr::from_ref(&self.0).cast::<Enum>() }),
+            TypeKind::StaticArray => TaggedType::StaticArray(unsafe {
+                &*ptr::from_ref(&self.0).cast::<StaticArrayType>()
+            }),
+            TypeKind::NativeArray => TaggedType::NativeArray(unsafe {
+                &*ptr::from_ref(&self.0).cast::<NativeArrayType>()
+            }),
+            TypeKind::Pointer => {
+                TaggedType::Pointer(unsafe { &*ptr::from_ref(&self.0).cast::<PointerType>() })
+            }
+            TypeKind::Ref => TaggedType::Ref(unsafe { &*ptr::from_ref(&self.0).cast::<RefType>() }),
+            TypeKind::WeakRef => {
+                TaggedType::WeakRef(unsafe { &*ptr::from_ref(&self.0).cast::<WeakRefType>() })
+            }
+            TypeKind::ResourceRef => TaggedType::ResourceRef(unsafe {
+                &*ptr::from_ref(&self.0).cast::<ResourceRefType>()
+            }),
+            TypeKind::RaRef => {
+                TaggedType::RaRef(unsafe { &*ptr::from_ref(&self.0).cast::<RaRefType>() })
+            }
+            TypeKind::BitField => {
+                TaggedType::BitField(unsafe { &*ptr::from_ref(&self.0).cast::<Bitfield>() })
+            }
+            TypeKind::Curve => {
+                TaggedType::Curve(unsafe { &*ptr::from_ref(&self.0).cast::<CurveType>() })
+            }
+            TypeKind::ScriptRef => {
+                TaggedType::ScriptRef(unsafe { &*ptr::from_ref(&self.0).cast::<ScriptRefType>() })
+            }
+            TypeKind::FixedArray => {
+                TaggedType::FixedArray(unsafe { &*ptr::from_ref(&self.0).cast::<ArrayType>() })
+            }
         }
     }
 
@@ -347,31 +371,31 @@ impl Class {
     /// Returns properties declared on this class, excluding inherited properties.
     #[inline]
     pub fn properties(&self) -> &RedArray<&Property> {
-        unsafe { mem::transmute(&self.0.props) }
+        unsafe { &*ptr::from_ref(&self.0.props).cast::<RedArray<&Property>>() }
     }
 
     /// Returns the engine-maintained property cache as currently populated.
     #[inline]
     pub fn cached_properties(&self) -> &RedArray<&Property> {
-        unsafe { mem::transmute(&self.0.unk118) }
+        unsafe { &*ptr::from_ref(&self.0.unk118).cast::<RedArray<&Property>>() }
     }
 
     /// Returns instance methods declared on this class.
     #[inline]
     pub fn methods(&self) -> &RedArray<&Method> {
-        unsafe { mem::transmute(&self.0.funcs) }
+        unsafe { &*ptr::from_ref(&self.0.funcs).cast::<RedArray<&Method>>() }
     }
 
     /// Returns this class's engine-maintained instance-method index by full name.
     #[inline]
     pub fn method_map(&self) -> &RedHashMap<CName, &Method> {
-        unsafe { mem::transmute(&self.0.funcsByName) }
+        unsafe { &*ptr::from_ref(&self.0.funcsByName).cast::<RedHashMap<CName, &Method>>() }
     }
 
     /// Returns static methods declared on this class.
     #[inline]
     pub fn static_methods(&self) -> &RedArray<&StaticMethod> {
-        unsafe { mem::transmute(&self.0.staticFuncs) }
+        unsafe { &*ptr::from_ref(&self.0.staticFuncs).cast::<RedArray<&StaticMethod>>() }
     }
 
     /// Resolves a method by name.
@@ -429,7 +453,8 @@ impl Class {
     /// This does not update the method-name index.
     #[inline]
     pub fn add_method(&mut self, func: PoolRef<Method>) {
-        self.methods_mut().push(&func);
+        let raw = ptr::from_ref(&*func).cast_mut();
+        self.methods_mut().push(raw);
         // RTTI takes ownership of it from now on
         mem::forget(func);
     }
@@ -437,7 +462,8 @@ impl Class {
     /// Appends a static method, transferring its ownership to RTTI.
     #[inline]
     pub fn add_static_method(&mut self, func: PoolRef<StaticMethod>) {
-        self.static_methods_mut().push(&func);
+        let raw = ptr::from_ref(&*func).cast_mut();
+        self.static_methods_mut().push(raw);
         // RTTI takes ownership of it from now on
         mem::forget(func);
     }
@@ -446,7 +472,8 @@ impl Class {
     /// This does not resize instances or rebuild property caches.
     #[inline]
     pub fn add_property(&mut self, prop: PoolRef<Property>) {
-        self.properties_mut().push(&prop);
+        let raw = ptr::from_ref(&*prop).cast_mut();
+        self.properties_mut().push(raw);
         // RTTI takes ownership of it from now on
         mem::forget(prop);
     }
@@ -469,18 +496,20 @@ impl Class {
     }
 
     #[inline]
-    fn methods_mut(&mut self) -> &mut RedArray<&Method> {
-        unsafe { mem::transmute(&mut self.0.funcs) }
+    fn methods_mut(&mut self) -> &mut RedArray<*mut Method> {
+        unsafe { &mut *ptr::from_mut(&mut self.0.funcs).cast::<RedArray<*mut Method>>() }
     }
 
     #[inline]
-    fn static_methods_mut(&mut self) -> &mut RedArray<&StaticMethod> {
-        unsafe { mem::transmute(&mut self.0.staticFuncs) }
+    fn static_methods_mut(&mut self) -> &mut RedArray<*mut StaticMethod> {
+        unsafe {
+            &mut *ptr::from_mut(&mut self.0.staticFuncs).cast::<RedArray<*mut StaticMethod>>()
+        }
     }
 
     #[inline]
-    fn properties_mut(&mut self) -> &mut RedArray<&Property> {
-        unsafe { mem::transmute(&mut self.0.props) }
+    fn properties_mut(&mut self) -> &mut RedArray<*mut Property> {
+        unsafe { &mut *ptr::from_mut(&mut self.0.props).cast::<RedArray<*mut Property>>() }
     }
 }
 
@@ -501,6 +530,14 @@ impl Drop for Class {
 #[derive(Default, Clone, Copy)]
 #[repr(transparent)]
 pub struct ClassFlags(red::CClass_Flags);
+
+impl PartialEq for ClassFlags {
+    fn eq(&self, other: &Self) -> bool {
+        self.0._bitfield_1 == other.0._bitfield_1
+    }
+}
+
+impl Eq for ClassFlags {}
 
 impl ClassFlags {
     /// Returns whether the class is marked abstract.
@@ -621,20 +658,20 @@ impl ClassFlags {
 impl fmt::Debug for ClassFlags {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClassFlags")
-            .field("is_abstract", &self.0.isAbstract())
-            .field("is_native", &self.0.isNative())
-            .field("is_scripted_class", &self.0.isScriptedClass())
-            .field("is_scripted_struct", &self.0.isScriptedStruct())
+            .field("is_abstract", &self.is_abstract())
+            .field("is_native", &self.is_native())
+            .field("is_scripted_class", &self.is_scripted_class())
+            .field("is_scripted_struct", &self.is_scripted_struct())
             .field(
                 "has_no_default_object_serialization",
-                &self.0.hasNoDefaultObjectSerialization(),
+                &self.has_no_default_object_serialization(),
             )
-            .field("is_always_transient", &self.0.isAlwaysTransient())
-            .field("is_import_only", &self.0.isImportOnly())
-            .field("is_private", &self.0.isPrivate())
-            .field("is_protected", &self.0.isProtected())
-            .field("is_test_only", &self.0.isTestOnly())
-            .field("is_savable", &self.0.isSavable())
+            .field("is_always_transient", &self.is_always_transient())
+            .field("is_import_only", &self.is_import_only())
+            .field("is_private", &self.is_private())
+            .field("is_protected", &self.is_protected())
+            .field("is_test_only", &self.is_test_only())
+            .field("is_savable", &self.is_savable())
             .field("b10", &self.0.b10())
             .finish()
     }
@@ -732,7 +769,7 @@ impl<T> NativeClass<T> {
 }
 
 /// Class handle to be used to register a class with [`RttiSystemMut`](crate::RttiSystemMut).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct ClassHandle(NonNull<Class>);
 
 impl ClassHandle {
@@ -1043,13 +1080,13 @@ impl Function {
     /// Returns metadata for local variables.
     #[inline]
     pub fn locals(&self) -> &RedArray<&Property> {
-        unsafe { mem::transmute(&self.0.localVars) }
+        unsafe { &*ptr::from_ref(&self.0.localVars).cast::<RedArray<&Property>>() }
     }
 
     /// Returns parameter metadata in declaration order.
     #[inline]
     pub fn params(&self) -> &RedArray<&Property> {
-        unsafe { mem::transmute(&self.0.params) }
+        unsafe { &*ptr::from_ref(&self.0.params).cast::<RedArray<&Property>>() }
     }
 
     /// Returns return-value metadata, or `None` for a void function.
@@ -1073,12 +1110,12 @@ impl Function {
 
     /// Sets return-value metadata by registered RTTI type name.
     ///
-    /// An unresolved type or allocation failure leaves the existing metadata unchanged;
-    /// this wrapper does not report failure. Requires initialized RTTI, and script
+    /// Returns `false` if the type cannot be resolved or allocation fails, leaving
+    /// the existing metadata unchanged. Requires initialized RTTI, and script
     /// loading may replace this metadata.
     #[inline]
-    pub fn set_return_type(&mut self, typ: CName) {
-        unsafe { self.0.SetReturnType(typ.to_raw()) };
+    pub fn set_return_type(&mut self, typ: CName) -> bool {
+        unsafe { self.0.SetReturnType(typ.to_raw()) }
     }
 
     /// Executes with a tuple of [`NativeRepr`] arguments and a matching return type.
@@ -1149,7 +1186,7 @@ impl Function {
     ) -> Result<(), InvokeError> {
         let success = unsafe {
             let mut stack = red::CStack::new(
-                mem::transmute::<Option<&IScriptable>, VoidPtr>(ctx),
+                ctx.map_or(ptr::null_mut(), |ctx| ptr::from_ref(ctx).cast_mut().cast()),
                 args.as_mut_ptr().cast::<red::CStackType>(),
                 args.len() as u32,
                 ret.as_raw_mut(),
@@ -1404,6 +1441,14 @@ impl Drop for StaticMethod {
 #[repr(transparent)]
 pub struct FunctionFlags(red::CBaseFunction_Flags);
 
+impl PartialEq for FunctionFlags {
+    fn eq(&self, other: &Self) -> bool {
+        self.0._bitfield_1 == other.0._bitfield_1
+    }
+}
+
+impl Eq for FunctionFlags {}
+
 impl FunctionFlags {
     /// Returns whether execution uses a native handler rather than script bytecode.
     pub fn is_native(&self) -> bool {
@@ -1472,12 +1517,14 @@ impl Property {
 
         let ptr = prop.as_mut_ptr();
         unsafe {
-            (*ptr).0.name = name.to_raw();
-            (*ptr).0.group = group.to_raw();
-            (*ptr).0.type_ = type_.as_raw() as *const _ as *mut red::rtti::IType;
-            (*ptr).0.parent = parent.as_raw() as *const _ as *mut red::CClass;
-            (*ptr).0.valueOffset = offset;
-            (*ptr).0.flags = PropertyFlags::default().0;
+            ptr.write(Property(red::CProperty {
+                type_: type_.as_raw() as *const _ as *mut red::rtti::IType,
+                name: name.to_raw(),
+                group: group.to_raw(),
+                parent: parent.as_raw() as *const _ as *mut red::CClass,
+                valueOffset: offset,
+                flags: PropertyFlags::default().0,
+            }));
             prop.assume_init()
         }
     }
@@ -1539,6 +1586,14 @@ impl Property {
 #[derive(Debug, Default, Clone, Copy)]
 #[repr(transparent)]
 pub struct PropertyFlags(red::CProperty_Flags);
+
+impl PartialEq for PropertyFlags {
+    fn eq(&self, other: &Self) -> bool {
+        self.0._bitfield_1 == other.0._bitfield_1
+    }
+}
+
+impl Eq for PropertyFlags {}
 
 impl PropertyFlags {
     /// Returns whether the property is script-defined.
@@ -1646,13 +1701,13 @@ impl Enum {
     /// Returns variant names, indexed in parallel with [`Self::variant_values`].
     #[inline]
     pub fn variant_names(&self) -> &RedArray<CName> {
-        unsafe { mem::transmute(&self.0.hashList) }
+        unsafe { &*ptr::from_ref(&self.0.hashList).cast::<RedArray<CName>>() }
     }
 
     /// Returns integer values, indexed in parallel with [`Self::variant_names`].
     #[inline]
     pub fn variant_values(&self) -> &RedArray<i64> {
-        unsafe { mem::transmute(&self.0.valueList) }
+        unsafe { &*ptr::from_ref(&self.0.valueList).cast::<RedArray<i64>>() }
     }
 
     /// Returns the size of a value in bytes.
@@ -1702,7 +1757,7 @@ impl Bitfield {
 
     /// Returns the 64 name slots indexed by bit position; unused slots may be undefined.
     pub fn fields(&self) -> &[CName; 64] {
-        unsafe { mem::transmute(&self.0.bitNames) }
+        unsafe { &*ptr::from_ref(&self.0.bitNames).cast::<[CName; 64]>() }
     }
 
     /// Borrows the common RTTI metadata for this type.
@@ -1766,12 +1821,8 @@ impl ISerializable {
     where
         U: ScriptClass,
     {
-        self.is_a::<U>().then(|| {
-            unsafe {
-                mem::transmute::<&red::WeakHandle<red::ISerializable>, &WeakRef<U>>(&self.0.ref_)
-            }
-            .clone()
-        })
+        self.is_a::<U>()
+            .then(|| unsafe { &*ptr::from_ref(&self.0.ref_).cast::<WeakRef<U>>() }.clone())
     }
 
     /// Borrows the native virtual-function table.
@@ -1946,7 +1997,11 @@ impl ValuePtr {
         unsafe {
             let inst = (*ptr).instance;
             let rc = (*ptr).refCount;
-            if inst.is_null() || rc.is_null() || (*rc).strongRefs == 0 {
+            if inst.is_null() || rc.is_null() {
+                return None;
+            };
+            let strong = AtomicU32::from_ptr(&raw mut (*rc).strongRefs);
+            if strong.load(Ordering::Acquire) == 0 {
                 return None;
             };
             Some(&*(inst as *const IScriptable))
@@ -2065,5 +2120,25 @@ mod native_class_tests {
         let mut value = mem::MaybeUninit::<u64>::uninit();
         unsafe { NativeClass::<u64>::construct(ptr::null(), value.as_mut_ptr()) };
         assert_eq!(unsafe { value.assume_init() }, 0);
+    }
+
+    #[test]
+    fn vtable_slots_match_generated_layout() {
+        let slot = mem::size_of::<usize>();
+        assert_eq!(mem::offset_of!(TypeVft, tail), slot);
+        assert_eq!(
+            mem::size_of::<TypeVft>(),
+            slot + mem::size_of::<red::rtti::IType__bindgen_vtable>()
+        );
+        assert_eq!(
+            mem::offset_of!(red::rtti::IType__bindgen_vtable, IType_IsEqual) / slot + 1,
+            9
+        );
+        assert_eq!(
+            mem::offset_of!(red::rtti::IType__bindgen_vtable, IType_Assign) / slot + 1,
+            10
+        );
+        assert_eq!(mem::size_of::<ISerializableVft>(), 0xD8);
+        assert_eq!(mem::size_of::<IScriptableVft>(), 0x108);
     }
 }

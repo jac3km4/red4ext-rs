@@ -77,11 +77,9 @@ impl<T> RedArray<T> {
 
     /// Reserves capacity for at least `additional` more elements beyond the current length.
     pub fn reserve(&mut self, additional: u32) {
-        let expected = self.len() + additional;
-        if expected <= self.capacity() {
-            return;
+        if let Some(capacity) = next_capacity(self.len(), self.capacity(), additional) {
+            self.realloc(capacity);
         }
-        self.realloc(expected.max(self.capacity() + self.capacity() / 2));
     }
 
     /// Returns an iterator over the elements of the array.
@@ -90,15 +88,20 @@ impl<T> RedArray<T> {
     }
 
     fn realloc(&mut self, cap: u32) {
-        let size = mem::size_of::<T>();
-        let align = mem::align_of::<T>().max(8);
+        let size = u32::try_from(mem::size_of::<T>()).expect("RedArray element size exceeds u32");
+        let align =
+            u32::try_from(mem::align_of::<T>().max(8)).expect("RedArray alignment exceeds u32");
         unsafe {
             let realloc = crate::fn_from_hash!(
                 DynArray_Realloc,
                 unsafe extern "C" fn(VoidPtr, u32, u32, u32, usize)
             );
-            realloc(self as *mut _ as VoidPtr, cap, size as u32, align as u32, 0);
+            realloc(self as *mut _ as VoidPtr, cap, size, align, 0);
         };
+        assert!(
+            self.capacity() >= cap,
+            "allocation failed in RedArray::realloc"
+        );
     }
 }
 
@@ -201,7 +204,8 @@ impl<T> Extend<T> for RedArray<T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
         let iter = iter.into_iter();
         let (lower, _) = iter.size_hint();
-        self.reserve(lower as u32);
+        let additional = u32::try_from(lower).expect("RedArray capacity overflow");
+        self.reserve(additional);
         for item in iter {
             self.push(item);
         }
@@ -214,11 +218,47 @@ impl<T> Drop for RedArray<T> {
         if self.capacity() == 0 {
             return;
         }
-        let elems: *mut [T] = &mut **self;
-        unsafe {
-            ptr::drop_in_place(elems);
-            (*get_allocator(&self.0)).free(self.0.m_entries);
+        let guard = FreeEntriesGuard {
+            entries: self.0.m_entries,
+            capacity: self.0.m_capacity,
         };
+        let elems: *mut [T] = &mut **self;
+        self.0.m_size = 0;
+        unsafe { ptr::drop_in_place(elems) };
+        drop(guard);
+    }
+}
+
+struct FreeEntriesGuard<T> {
+    entries: *mut T,
+    capacity: u32,
+}
+
+impl<T> Drop for FreeEntriesGuard<T> {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { free_entries(self.entries, self.capacity) };
+    }
+}
+
+unsafe fn free_entries<T>(entries: *mut T, capacity: u32) {
+    if capacity == 0 {
+        return;
+    }
+    // Mirror SDK DynArray::~DynArray(): copy the IAllocator vtable out of
+    // the trailing entries buffer before freeing that buffer.
+    let allocator = unsafe { ptr::read(get_allocator(entries, capacity)) };
+    unsafe { allocator.free(entries) };
+}
+
+fn next_capacity(len: u32, cap: u32, additional: u32) -> Option<u32> {
+    let required = len
+        .checked_add(additional)
+        .expect("RedArray capacity overflow");
+    if required <= cap {
+        None
+    } else {
+        Some(required.max(cap.saturating_add(cap / 2)))
     }
 }
 
@@ -272,25 +312,23 @@ impl<T> FusedIterator for IntoIter<T> {}
 impl<T> Drop for IntoIter<T> {
     #[inline]
     fn drop(&mut self) {
+        let guard = FreeEntriesGuard {
+            entries: self.array.m_entries,
+            capacity: self.array.m_capacity,
+        };
         unsafe {
             let elems = ptr::slice_from_raw_parts_mut(self.ptr, self.remaining);
             self.remaining = 0;
             ptr::drop_in_place(elems);
-            if self.array.m_capacity != 0 {
-                (*get_allocator(&self.array)).free(self.array.m_entries);
-            }
         };
+        drop(guard);
     }
 }
 
-fn get_allocator<T>(arr: &red::DynArray<T>) -> *mut IAllocator {
-    if arr.m_capacity == 0 {
-        &arr.m_entries as *const _ as *mut _
-    } else {
-        let end = unsafe { arr.m_entries.add(arr.m_capacity as _) } as usize;
-        let aligned = end.next_multiple_of(mem::size_of::<usize>());
-        aligned as _
-    }
+fn get_allocator<T>(entries: *mut T, capacity: u32) -> *mut IAllocator {
+    let end = unsafe { entries.add(capacity as _) } as usize;
+    let aligned = end.next_multiple_of(mem::size_of::<usize>());
+    aligned as _
 }
 
 #[cfg(test)]
@@ -418,5 +456,16 @@ mod tests {
         array.0.m_capacity = 0;
         drop(array);
         assert_eq!(drops.get(), 2);
+    }
+
+    #[test]
+    fn capacity_growth_is_checked() {
+        assert_eq!(next_capacity(0, 0, 1), Some(1));
+        assert_eq!(next_capacity(0, 1, 1), None);
+        assert_eq!(next_capacity(1, 1, 1), Some(2));
+        assert_eq!(next_capacity(10, 8, 4), Some(14));
+        assert_eq!(next_capacity(u32::MAX, u32::MAX, 0), None);
+        assert!(std::panic::catch_unwind(|| next_capacity(u32::MAX, 4, 1)).is_err());
+        assert_eq!(next_capacity(4, u32::MAX, 1), Some(u32::MAX));
     }
 }
