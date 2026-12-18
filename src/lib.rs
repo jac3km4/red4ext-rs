@@ -969,7 +969,74 @@ fn check_invariant(success: bool, message: &'static str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
+
+    hooks! {
+        static TEST_HOOK: fn(value: u32) -> u32;
+    }
+
+    static FAIL_ATTACH: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn original_fn(value: u32) -> u32 {
+        value * 2
+    }
+
+    unsafe extern "C" fn detour_one(value: u32, cb: unsafe extern "C" fn(u32) -> u32) -> u32 {
+        (unsafe { cb(value) }) + 1
+    }
+
+    unsafe extern "C" fn detour_two(value: u32, cb: unsafe extern "C" fn(u32) -> u32) -> u32 {
+        (unsafe { cb(value) }) + 100
+    }
+
+    unsafe extern "C" fn fake_attach(
+        _: red::v1::PluginHandle,
+        _: *mut ffi::c_void,
+        _: *mut ffi::c_void,
+        original: *mut *mut ffi::c_void,
+    ) -> bool {
+        if FAIL_ATTACH.load(Ordering::SeqCst) {
+            return false;
+        }
+        unsafe { *original = original_fn as *mut () as *mut ffi::c_void };
+        true
+    }
+
+    unsafe extern "C" fn fake_detach(_: red::v1::PluginHandle, _: *mut ffi::c_void) -> bool {
+        true
+    }
+
+    fn fake_env() -> (SdkEnv, red::v1::Hooking) {
+        let mut hooking = red::v1::Hooking::default();
+        hooking.Attach = Some(fake_attach);
+        hooking.Detach = Some(fake_detach);
+        let sdk = red::v1::Sdk {
+            runtime: ptr::null_mut(),
+            logger: ptr::null_mut(),
+            hooking: &mut hooking,
+            gameStates: ptr::null_mut(),
+            scripts: ptr::null_mut(),
+        };
+        (SdkEnv::new(ptr::null_mut(), sdk), hooking)
+    }
+
+    #[test]
+    fn hooks_attach_invoke_and_roll_back_failed_attachment() {
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+        let (env, _hooking) = fake_env();
+        let target: unsafe extern "C" fn(u32) -> u32 = original_fn;
+        assert!(unsafe { env.attach_hook(&TEST_HOOK, target, detour_one) });
+        let trampoline = TEST_HOOK.original;
+        assert_eq!(unsafe { trampoline(10) }, 21);
+
+        FAIL_ATTACH.store(true, Ordering::SeqCst);
+        assert!(!unsafe { env.attach_hook(&TEST_HOOK, target, detour_two) });
+        assert_eq!(unsafe { trampoline(10) }, 21);
+        assert!(unsafe { env.detach_hook(target) });
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+    }
 
     #[test]
     fn plugin_helpers_guard_null_and_report_metadata() {

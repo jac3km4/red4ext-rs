@@ -79,8 +79,8 @@ fn qualified_macros_need_no_macro_imports() {
 
 #[allow(dead_code)]
 fn call_macro_trailing_comma_syntax() {
-    let _ = sdk::call!("GlobalName" (1i32, 2i32,) -> i32);
-    let _ = sdk::call!("Class"::"StaticName" (1i32,) -> i32);
+    let _unused = sdk::call!("GlobalName" (1i32, 2i32,) -> i32);
+    let _unused = sdk::call!("Class"::"StaticName" (1i32,) -> i32);
 }
 
 impl Example {
