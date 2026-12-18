@@ -105,11 +105,12 @@ fn main() {
         );
     }
 
-    #[cfg(debug_assertions)]
-    println!(
-        "cargo:warning=Generated bindings: {}",
-        out_path.join("bindings.rs").display()
-    );
+    if timings {
+        println!(
+            "cargo:warning=Generated bindings: {}",
+            out_path.join("bindings.rs").display()
+        );
+    }
 }
 
 #[derive(Debug, Default)]
