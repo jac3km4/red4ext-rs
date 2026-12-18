@@ -199,3 +199,67 @@ pub struct StackArgsState {
     data: VoidPtr,
     data_type: *mut red::rtti::IType,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::mem::MaybeUninit;
+
+    use super::*;
+
+    #[test]
+    fn null_function_and_parent_are_safe() {
+        let frame = StackFrame(red::CStackFrame::default());
+        assert!(frame.func().is_none());
+        assert!(frame.parent().is_none());
+        assert_eq!(frame.parent_iter().count(), 0);
+        assert!(frame.context().is_none());
+        assert!(!frame.has_code());
+    }
+
+    #[test]
+    fn parent_iteration_and_non_null_metadata() {
+        let mut func = MaybeUninit::<red::rtti::IType>::zeroed();
+        let mut parent = StackFrame(red::CStackFrame::default());
+        let mut child = StackFrame(red::CStackFrame::default());
+        let mut context = MaybeUninit::<red::IScriptable>::zeroed();
+        parent.0.func = func.as_mut_ptr().cast();
+        child.0.parent = &mut parent.0;
+        child.0.context = context.as_mut_ptr();
+        let mut code = [0 as std::ffi::c_char; 2];
+        child.0.code = code.as_mut_ptr();
+
+        assert!(child.func().is_none());
+        assert!(child.context().is_some());
+        assert!(child.has_code());
+        let parents = child.parent_iter().collect::<Vec<_>>();
+        assert_eq!(parents.len(), 1);
+        assert!(std::ptr::eq(
+            parents[0] as *const StackFrame,
+            &parent as *const StackFrame
+        ));
+        assert!(parent.func().is_some());
+    }
+
+    #[test]
+    fn args_state_restores_pointers_and_resets_parameter_index() {
+        let mut frame = StackFrame(red::CStackFrame::default());
+        let mut code = [0 as std::ffi::c_char; 1];
+        let mut data = 0u8;
+        let mut data_type = MaybeUninit::<red::rtti::IType>::zeroed();
+        frame.0.code = code.as_mut_ptr();
+        frame.0.data = ptr::from_mut(&mut data).cast();
+        frame.0.dataType = data_type.as_mut_ptr();
+
+        let state = frame.args_state();
+        frame.0.code = ptr::null_mut();
+        frame.0.data = ptr::null_mut();
+        frame.0.dataType = ptr::null_mut();
+        frame.0.currentParam = 5;
+        unsafe { frame.restore_args(state) };
+
+        assert_eq!(frame.0.code, code.as_mut_ptr());
+        assert_eq!(frame.0.data, ptr::from_mut(&mut data).cast());
+        assert_eq!(frame.0.dataType, data_type.as_mut_ptr());
+        assert_eq!(frame.0.currentParam, 0);
+    }
+}
