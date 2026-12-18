@@ -63,13 +63,15 @@ fn qualified_macros_need_no_macro_imports() {
     let _event_final = sdk::method!(event final c"Value", nested::Example::value);
     let methods = sdk::methods![
         event final c"Value" => Example::value,
-        c"NestedValue" => nested::Example::value,
+        c"OtherValue" => Example::value,
     ];
+    let nested_methods = sdk::methods![c"NestedValue" => nested::Example::value];
     let static_methods = sdk::static_methods![
         c"Add" => Example::add,
         c"NestedAdd" => nested::add,
     ];
     assert_eq!(methods.len(), 2);
+    assert_eq!(nested_methods.len(), 1);
     assert_eq!(static_methods.len(), 2);
     // Reference the hook statics without attaching or accessing the game.
     let _ = std::hint::black_box((&ADD_HOOK, &VOID_HOOK));

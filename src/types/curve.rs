@@ -35,4 +35,25 @@ mod tests {
         assert_eq!(std::mem::size_of::<MultiChannelCurve<f32>>(), 56);
         assert_eq!(std::mem::align_of::<MultiChannelCurve<f32>>(), 8);
     }
+
+    #[test]
+    fn curve_drops_owned_raw_buffer() {
+        crate::test_support::reset_frees();
+        let mut byte = 0u8;
+        let data = std::ptr::from_mut(&mut byte).cast();
+        let curve = Curve::<f32>(
+            red::CurveData {
+                buffer: crate::test_support::owned_raw_buffer(data),
+                ..Default::default()
+            },
+            PhantomData,
+        );
+        drop(curve);
+        assert_eq!(crate::test_support::frees(), [data as usize]);
+    }
+
+    #[test]
+    fn empty_curve_drop_needs_no_engine() {
+        drop(Curve::<f32>(red::CurveData::default(), PhantomData));
+    }
 }

@@ -20,6 +20,8 @@ mod invocable;
 mod raw;
 mod repr;
 mod systems;
+#[cfg(test)]
+mod test_support;
 
 /// Rust wrappers for engine types.
 /// Engine-backed allocation, RTTI, and singleton access require a live game runtime.
