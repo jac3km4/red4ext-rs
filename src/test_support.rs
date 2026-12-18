@@ -105,3 +105,7 @@ pub(crate) fn reset_frees() {
 pub(crate) fn frees() -> Vec<usize> {
     FREES.with(|frees| frees.borrow().clone())
 }
+
+pub(crate) fn allocator_vtable() -> *const red::Memory::IAllocator__bindgen_vtable {
+    &ALLOCATOR_VTABLE
+}
