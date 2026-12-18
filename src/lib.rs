@@ -1,8 +1,10 @@
 #![doc = include_str!("../README.md")]
+use std::any::TypeId;
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::marker::PhantomData;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::{ffi, fmt, mem, ptr};
 
 pub use export::{
@@ -62,9 +64,8 @@ pub mod addr_hashes {
 
 #[doc(hidden)]
 pub mod internal {
-    pub use crate::red::v1::{EMainReason, PluginHandle, PluginInfo, Sdk};
-
     use super::{Plugin, PluginOps, RttiRegistrator, SdkEnv};
+    pub use crate::red::v1::{EMainReason, PluginHandle, PluginInfo, Sdk};
 
     /// Handles the loader's `Query` callback, ignoring null output storage.
     ///
@@ -188,8 +189,6 @@ pub trait PluginOps: Plugin {
     fn env() -> &'static SdkEnv;
 
     #[doc(hidden)]
-    fn env_lock() -> &'static OnceLock<SdkEnv>;
-    #[doc(hidden)]
     fn info() -> PluginInfo;
     #[doc(hidden)]
     fn load(env: SdkEnv);
@@ -197,21 +196,23 @@ pub trait PluginOps: Plugin {
     fn unload(env: SdkEnv);
 }
 
+static PLUGIN_ENVS: OnceLock<Mutex<HashMap<TypeId, &'static SdkEnv>>> = OnceLock::new();
+
+fn plugin_envs() -> &'static Mutex<HashMap<TypeId, &'static SdkEnv>> {
+    PLUGIN_ENVS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[sealed]
 impl<P> PluginOps for P
 where
-    P: Plugin,
+    P: Plugin + 'static,
 {
     fn env() -> &'static SdkEnv {
-        Self::env_lock()
-            .get()
+        *plugin_envs()
+            .lock()
+            .expect("plugin environment registry poisoned")
+            .get(&TypeId::of::<P>())
             .expect("plugin environment not initialized")
-    }
-
-    #[inline]
-    fn env_lock() -> &'static OnceLock<SdkEnv> {
-        static ENV: OnceLock<SdkEnv> = OnceLock::new();
-        &ENV
     }
 
     #[inline]
@@ -226,9 +227,16 @@ where
     }
 
     fn load(env: SdkEnv) {
-        Self::env_lock()
-            .set(env)
-            .expect("plugin environment should not be initialized");
+        let key = TypeId::of::<P>();
+        let mut envs = plugin_envs()
+            .lock()
+            .expect("plugin environment registry poisoned");
+        assert!(
+            !envs.contains_key(&key),
+            "plugin environment should not be initialized"
+        );
+        envs.insert(key, Box::leak(Box::new(env)));
+        drop(envs);
 
         #[cfg(feature = "log")]
         if log::set_logger(Self::env()).is_ok() {
@@ -240,6 +248,10 @@ where
 
     fn unload(env: SdkEnv) {
         Self::on_unload(&env);
+        plugin_envs()
+            .lock()
+            .expect("plugin environment registry poisoned")
+            .remove(&TypeId::of::<P>());
     }
 }
 
@@ -252,7 +264,7 @@ macro_rules! export_plugin_symbols {
     ($trait:ty) => {
         // The exports will not work in tests, so they are disabled here.
         #[cfg(not(test))]
-        mod __api {
+        const _: () = {
             #[unsafe(no_mangle)]
             #[allow(non_snake_case, unused_variables)]
             unsafe extern "C" fn Query(info: *mut $crate::internal::PluginInfo) {
@@ -278,7 +290,7 @@ macro_rules! export_plugin_symbols {
             extern "C" fn Supports() -> u32 {
                 $crate::internal::plugin_supports::<$trait>()
             }
-        }
+        };
     };
 }
 
@@ -444,7 +456,8 @@ impl SdkEnv {
 
     /// Attaches a hook through the SDK.
     /// The detour's last argument is the trampoline; call it to run the original.
-    /// Returns whether attachment succeeded.
+    /// Returns whether attachment succeeded; returns `false` if the hook is already
+    /// attached or hooking is unavailable.
     ///
     /// SDK: [Hooking::Attach](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Api/v1/Hooking.hpp).
     ///
@@ -480,51 +493,61 @@ impl SdkEnv {
         F1: FnPtr<A1, R1>,
         F2: FnPtr<A2, R2>,
     {
-        if self.sdk.hooking.is_null() {
+        if self.sdk.hooking.is_null() || !hook.target.load(Ordering::Acquire).is_null() {
             return false;
         }
-        let prev_detour = hook.detour.swap(detour.to_ptr(), Ordering::Release);
-        let mut original_target = ptr::null_mut();
-        unsafe {
-            let Some(attach) = (*self.sdk.hooking).Attach else {
-                hook.detour.store(prev_detour, Ordering::Release);
-                return false;
-            };
-            let attached = attach(
+        let Some(attach) = (unsafe { (*self.sdk.hooking).Attach }) else {
+            return false;
+        };
+        hook.detour.store(detour.to_ptr(), Ordering::Release);
+        hook.target_address
+            .store(target.to_ptr(), Ordering::Release);
+        let attached = unsafe {
+            attach(
                 self.handle,
                 target.to_ptr(),
                 hook.original.to_ptr(),
-                &mut original_target,
-            );
-            if attached {
-                hook.target.store(original_target, Ordering::Release);
-            } else {
-                hook.detour.store(prev_detour, Ordering::Release);
-            }
-            attached
+                hook.target.as_ptr(),
+            )
+        };
+        if !attached {
+            hook.target.store(ptr::null_mut(), Ordering::Release);
+            hook.detour.store(ptr::null_mut(), Ordering::Release);
+            hook.target_address
+                .store(ptr::null_mut(), Ordering::Release);
         }
+        attached
     }
 
-    /// Detaches SDK hooks at the target; returns whether detachment succeeded.
+    /// Detaches the hook previously attached with [`attach_hook`](Self::attach_hook)
+    /// and clears its trampoline state. Returns whether detachment succeeded.
     ///
     /// SDK: [Hooking::Detach](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Api/v1/Hooking.hpp).
     ///
     /// # Safety
-    /// `target` must identify a valid hooked function. Ensure detachment cannot
+    /// `hook` must identify a valid hooked function. Ensure detachment cannot
     /// invalidate a trampoline still in use by a detour.
     #[inline]
-    pub unsafe fn detach_hook<F, A, R>(&self, target: F) -> bool
-    where
-        F: FnPtr<A, R>,
-    {
+    pub unsafe fn detach_hook<F1, F2>(&self, hook: &Hook<F1, F2>) -> bool {
         if self.sdk.hooking.is_null() {
+            return false;
+        }
+        let target = hook.target_address.load(Ordering::Acquire);
+        if target.is_null() {
             return false;
         }
         unsafe {
             let Some(detach) = (*self.sdk.hooking).Detach else {
                 return false;
             };
-            detach(self.handle, target.to_ptr())
+            let detached = detach(self.handle, target);
+            if detached {
+                hook.target.store(ptr::null_mut(), Ordering::Release);
+                hook.detour.store(ptr::null_mut(), Ordering::Release);
+                hook.target_address
+                    .store(ptr::null_mut(), Ordering::Release);
+            }
+            detached
         }
     }
 }
@@ -675,6 +698,17 @@ impl From<ApiVersion> for u32 {
     }
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hook_ret {
+    () => {
+        ()
+    };
+    ($ret:ty) => {
+        $ret
+    };
+}
+
 /// Defines a set of hooks that can be attached to target functions.
 /// The hooks are defined as static variables and must be initialized with a call to
 /// [`SdkEnv::attach_hook`].
@@ -687,17 +721,6 @@ impl From<ApiVersion> for u32 {
 ///    static ADD_HOOK: fn(a: u32, b: u32) -> u32;
 /// }
 /// ```
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __hook_ret {
-    () => {
-        ()
-    };
-    ($ret:ty) => {
-        $ret
-    };
-}
-
 #[macro_export]
 macro_rules! hooks {
     ($($vis:vis static $name:ident: fn($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;)*) => {$(
@@ -737,6 +760,7 @@ pub struct Hook<O, R> {
     original: O,
     target: &'static AtomicPtr<ffi::c_void>,
     detour: &'static AtomicPtr<ffi::c_void>,
+    target_address: AtomicPtr<ffi::c_void>,
     _detour_type: PhantomData<R>,
 }
 
@@ -752,6 +776,7 @@ impl<O, R> Hook<O, R> {
             original,
             target,
             detour,
+            target_address: AtomicPtr::new(ptr::null_mut()),
             _detour_type: PhantomData,
         }
     }
@@ -969,19 +994,23 @@ fn check_invariant(success: bool, message: &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use super::*;
 
     hooks! {
         static TEST_HOOK: fn(value: u32) -> u32;
+        static VOID_HOOK: fn(value: u32);
     }
 
     static FAIL_ATTACH: AtomicBool = AtomicBool::new(false);
+    static VOID_CALLS: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn original_fn(value: u32) -> u32 {
         value * 2
     }
+
+    unsafe extern "C" fn original_void(_: u32) {}
 
     unsafe extern "C" fn detour_one(value: u32, cb: unsafe extern "C" fn(u32) -> u32) -> u32 {
         (unsafe { cb(value) }) + 1
@@ -991,16 +1020,26 @@ mod tests {
         (unsafe { cb(value) }) + 100
     }
 
+    unsafe extern "C" fn detour_void(value: u32, cb: unsafe extern "C" fn(u32)) {
+        VOID_CALLS.fetch_add(1, Ordering::SeqCst);
+        unsafe { cb(value) };
+    }
+
     unsafe extern "C" fn fake_attach(
         _: red::v1::PluginHandle,
-        _: *mut ffi::c_void,
+        target: *mut ffi::c_void,
         _: *mut ffi::c_void,
         original: *mut *mut ffi::c_void,
     ) -> bool {
         if FAIL_ATTACH.load(Ordering::SeqCst) {
             return false;
         }
-        unsafe { *original = original_fn as *mut () as *mut ffi::c_void };
+        let trampoline = if target == original_void as *mut () as *mut ffi::c_void {
+            original_void as *mut () as *mut ffi::c_void
+        } else {
+            original_fn as *mut () as *mut ffi::c_void
+        };
+        unsafe { *original = trampoline };
         true
     }
 
@@ -1031,19 +1070,41 @@ mod tests {
         let trampoline = TEST_HOOK.original;
         assert_eq!(unsafe { trampoline(10) }, 21);
 
+        // Reattaching an active hook is rejected without replacing its detour.
         FAIL_ATTACH.store(true, Ordering::SeqCst);
         assert!(!unsafe { env.attach_hook(&TEST_HOOK, target, detour_two) });
         assert_eq!(unsafe { trampoline(10) }, 21);
-        assert!(unsafe { env.detach_hook(target) });
         FAIL_ATTACH.store(false, Ordering::SeqCst);
+
+        assert!(unsafe { env.detach_hook(&TEST_HOOK) });
+        assert!(!unsafe { env.detach_hook(&TEST_HOOK) });
+
+        FAIL_ATTACH.store(true, Ordering::SeqCst);
+        assert!(!unsafe { env.attach_hook(&TEST_HOOK, target, detour_two) });
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+        assert!(unsafe { env.attach_hook(&TEST_HOOK, target, detour_two) });
+        assert_eq!(unsafe { trampoline(10) }, 120);
+        assert!(unsafe { env.detach_hook(&TEST_HOOK) });
+    }
+
+    #[test]
+    fn void_hooks_attach_invoke_and_detach() {
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+        let (env, _hooking) = fake_env();
+        let target: unsafe extern "C" fn(u32) = original_void;
+        assert!(unsafe { env.attach_hook(&VOID_HOOK, target, detour_void) });
+        VOID_CALLS.store(0, Ordering::SeqCst);
+        unsafe { (VOID_HOOK.original)(10) };
+        assert_eq!(VOID_CALLS.load(Ordering::SeqCst), 1);
+        assert!(unsafe { env.detach_hook(&VOID_HOOK) });
     }
 
     #[test]
     fn plugin_helpers_guard_null_and_report_metadata() {
         struct TestPlugin;
         impl Plugin for TestPlugin {
-            const NAME: &'static U16CStr = widestring::u16cstr!("test");
             const AUTHOR: &'static U16CStr = widestring::u16cstr!("author");
+            const NAME: &'static U16CStr = widestring::u16cstr!("test");
             const VERSION: SemVer = SemVer::new(1, 2, 3);
         }
 
