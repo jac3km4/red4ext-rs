@@ -527,7 +527,8 @@ macro_rules! call {
     };
     ($this:expr, $fn_name:literal ($( $args:expr ),* $(,)?) -> $rett:ty) => {
         (|| {
-            let receiver = $crate::AsReceiver::as_receiver(&$this)?;
+            let this = $this;
+            let receiver = $crate::AsReceiver::as_receiver(&this)?;
             $crate::types::IScriptable::class(receiver)
                 .get_method($crate::types::CName::new($fn_name))
                 .map_err(|err| $crate::InvokeError::new_method_not_found($fn_name, err))?
