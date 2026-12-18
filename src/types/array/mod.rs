@@ -468,4 +468,83 @@ mod tests {
         assert!(std::panic::catch_unwind(|| next_capacity(u32::MAX, 4, 1)).is_err());
         assert_eq!(next_capacity(4, u32::MAX, 1), Some(u32::MAX));
     }
+
+    #[test]
+    fn drop_copies_embedded_allocator_before_freeing_buffer() {
+        use std::cell::Cell;
+
+        type RawAllocator = red::Memory::IAllocator;
+        type Allocation = red::Memory::AllocationResult;
+
+        thread_local! {
+            static FREE_THIS: Cell<usize> = const { Cell::new(0) };
+            static FREE_MEMORY: Cell<usize> = const { Cell::new(0) };
+        }
+
+        unsafe extern "C" fn alloc(_: *const RawAllocator, _: u64) -> Allocation {
+            Allocation::default()
+        }
+        unsafe extern "C" fn alloc_aligned(_: *const RawAllocator, _: u64, _: u32) -> Allocation {
+            Allocation::default()
+        }
+        unsafe extern "C" fn realloc(
+            _: *const RawAllocator,
+            _: *mut Allocation,
+            _: u64,
+        ) -> Allocation {
+            Allocation::default()
+        }
+        unsafe extern "C" fn realloc_aligned(
+            _: *const RawAllocator,
+            _: *mut Allocation,
+            _: u64,
+            _: u32,
+        ) -> Allocation {
+            Allocation::default()
+        }
+        unsafe extern "C" fn free(this: *const RawAllocator, allocation: *mut Allocation) {
+            let allocation = unsafe { &*allocation };
+            FREE_THIS.with(|ptr| ptr.set(this as usize));
+            FREE_MEMORY.with(|memory| memory.set(allocation.memory as usize));
+        }
+        unsafe extern "C" fn sub_28(_: *const RawAllocator, _: VoidPtr) {}
+        unsafe extern "C" fn get_handle(_: *const RawAllocator) -> u32 {
+            0
+        }
+
+        static VTABLE: red::Memory::IAllocator__bindgen_vtable =
+            red::Memory::IAllocator__bindgen_vtable {
+                IAllocator_Alloc: alloc,
+                IAllocator_AllocAligned: alloc_aligned,
+                IAllocator_Realloc: realloc,
+                IAllocator_ReallocAligned: realloc_aligned,
+                IAllocator_Free: free,
+                IAllocator_sub_28: sub_28,
+                IAllocator_GetHandle: get_handle,
+            };
+
+        let mut storage = vec![0u64; 2];
+        let entries = storage.as_mut_ptr();
+        let allocator = unsafe { entries.add(1).cast::<RawAllocator>() };
+        unsafe { allocator.write(RawAllocator { vtable_: &VTABLE }) };
+        let array = RedArray(red::DynArray {
+            m_entries: entries,
+            m_size: 0,
+            m_capacity: 1,
+            ..Default::default()
+        });
+        drop(array);
+        assert_eq!(
+            FREE_MEMORY.with(Cell::get),
+            entries as usize,
+            "storage should be freed through the embedded allocator"
+        );
+        assert_ne!(
+            FREE_THIS.with(Cell::get),
+            allocator as usize,
+            "the allocator must be copied out of the freed buffer"
+        );
+        // Prevent the test's Vec from dropping elements from uninitialized storage.
+        storage.clear();
+    }
 }
