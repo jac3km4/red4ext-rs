@@ -1,4 +1,6 @@
+use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ptr;
 
 use crate::VoidPtr;
@@ -108,4 +110,89 @@ pub(crate) fn frees() -> Vec<usize> {
 
 pub(crate) fn allocator_vtable() -> *const red::Memory::IAllocator__bindgen_vtable {
     &ALLOCATOR_VTABLE
+}
+
+thread_local! {
+    static HEAP_ALLOCATIONS: RefCell<HashMap<usize, Layout>> = RefCell::new(HashMap::new());
+}
+
+unsafe extern "C" fn heap_alloc(_: *const NativeAllocator, size: u64) -> Allocation {
+    unsafe { heap_alloc_aligned(ptr::null(), size, 8) }
+}
+
+unsafe extern "C" fn heap_alloc_aligned(
+    _: *const NativeAllocator,
+    size: u64,
+    alignment: u32,
+) -> Allocation {
+    let Ok(size) = usize::try_from(size) else {
+        return Allocation::default();
+    };
+    let Ok(layout) = Layout::from_size_align(size, alignment as usize) else {
+        return Allocation::default();
+    };
+    let memory = unsafe { alloc_zeroed(layout) };
+    if memory.is_null() {
+        return Allocation::default();
+    }
+    HEAP_ALLOCATIONS.with(|allocs| allocs.borrow_mut().insert(memory as usize, layout));
+    Allocation {
+        memory: memory.cast(),
+        size,
+    }
+}
+
+unsafe extern "C" fn heap_realloc(
+    _: *const NativeAllocator,
+    _: *mut Allocation,
+    _: u64,
+) -> Allocation {
+    Allocation::default()
+}
+
+unsafe extern "C" fn heap_realloc_aligned(
+    _: *const NativeAllocator,
+    _: *mut Allocation,
+    _: u64,
+    _: u32,
+) -> Allocation {
+    Allocation::default()
+}
+
+unsafe extern "C" fn heap_free(_: *const NativeAllocator, allocation: *mut Allocation) {
+    let memory = unsafe { (*allocation).memory };
+    let Some(layout) =
+        HEAP_ALLOCATIONS.with(|allocs| allocs.borrow_mut().remove(&(memory as usize)))
+    else {
+        panic!("freeing untracked test allocation");
+    };
+    unsafe { dealloc(memory.cast(), layout) };
+}
+
+unsafe extern "C" fn heap_sub_28(_: *const NativeAllocator, _: VoidPtr) {}
+unsafe extern "C" fn heap_get_handle(_: *const NativeAllocator) -> u32 {
+    0
+}
+
+static HEAP_ALLOCATOR_VTABLE: red::Memory::IAllocator__bindgen_vtable =
+    red::Memory::IAllocator__bindgen_vtable {
+        IAllocator_Alloc: heap_alloc,
+        IAllocator_AllocAligned: heap_alloc_aligned,
+        IAllocator_Realloc: heap_realloc,
+        IAllocator_ReallocAligned: heap_realloc_aligned,
+        IAllocator_Free: heap_free,
+        IAllocator_sub_28: heap_sub_28,
+        IAllocator_GetHandle: heap_get_handle,
+    };
+
+pub(crate) fn heap_allocator_vtable() -> usize {
+    ptr::from_ref(&HEAP_ALLOCATOR_VTABLE) as usize
+}
+
+pub(crate) fn reset_heap_allocations() {
+    HEAP_ALLOCATIONS.with(|allocs| allocs.borrow_mut().clear());
+}
+
+pub(crate) fn heap_allocation_count() -> usize {
+    HEAP_ALLOCATIONS.with(|allocs| allocs.borrow().len())
 }

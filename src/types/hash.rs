@@ -626,6 +626,28 @@ mod tests {
     }
 
     #[test]
+    fn realloc_grows_and_preserves_entries() {
+        crate::test_support::reset_heap_allocations();
+        let mut map = RedHashMap(red::HashMap {
+            allocator: crate::test_support::heap_allocator_vtable(),
+            ..Default::default()
+        });
+        for key in 0u32..7 {
+            assert_eq!(map.insert(key, key + 10), None);
+        }
+        assert_eq!(map.capacity(), 9);
+        assert_eq!(map.size(), 7);
+        for key in 0u32..7 {
+            assert_eq!(map.get(&key), Some(&(key + 10)));
+        }
+        assert_eq!(map.insert(3, 99), Some(13));
+        assert_eq!(map.get(&3), Some(&99));
+        assert_eq!(map.size(), 7);
+        drop(map);
+        assert_eq!(crate::test_support::heap_allocation_count(), 0);
+    }
+
+    #[test]
     fn growth_and_layout_are_checked() {
         assert_eq!(next_capacity(0, 0), Some(4));
         assert_eq!(next_capacity(3, 4), None);
