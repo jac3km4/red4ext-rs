@@ -343,7 +343,8 @@ impl RttiSystemMut {
 
 pub(crate) fn parse_static_method_name(full_name: &str) -> Option<(CName, CName)> {
     let (class, method) = full_name.split_once("::")?;
-    if class.is_empty() || method.is_empty() || method.contains("::") {
+    // A leading ':' means the separator was malformed, as in "A:::B".
+    if class.is_empty() || method.is_empty() || method.starts_with(':') || method.contains("::") {
         return None;
     }
     Some((CName::new(class), CName::new(method)))
