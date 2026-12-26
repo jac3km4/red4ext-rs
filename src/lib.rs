@@ -1,8 +1,11 @@
 #![doc = include_str!("../README.md")]
-#![allow(clippy::missing_safety_doc)]
+use std::any::TypeId;
+use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::OnceLock;
-use std::{ffi, fmt, mem};
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::{ffi, fmt, mem, ptr};
 
 pub use export::{
     ClassExport, ClassExportBuilder, ExportList, ExportNil, Exportable, GlobalExport, StructExport,
@@ -19,6 +22,8 @@ mod invocable;
 mod raw;
 mod repr;
 mod systems;
+#[cfg(test)]
+mod test_support;
 
 /// Rust wrappers for engine types.
 /// Engine-backed allocation, RTTI, and singleton access require a live game runtime.
@@ -59,7 +64,64 @@ pub mod addr_hashes {
 
 #[doc(hidden)]
 pub mod internal {
+    use super::{Plugin, PluginOps, RttiRegistrator, SdkEnv};
     pub use crate::red::v1::{EMainReason, PluginHandle, PluginInfo, Sdk};
+
+    /// Handles the loader's `Query` callback, ignoring null output storage.
+    ///
+    /// # Safety
+    /// `info` must be null or point to writable, properly aligned `PluginInfo` storage.
+    pub unsafe fn plugin_query<P: PluginOps>(info: *mut PluginInfo) {
+        if info.is_null() {
+            return;
+        }
+        unsafe { info.write(P::info().into_raw()) };
+    }
+
+    /// Handles the loader's `Main` callback.
+    ///
+    /// # Safety
+    /// `sdk` must be null or point to a valid `Sdk` for the duration of this call.
+    pub unsafe fn plugin_main<P: PluginOps>(
+        handle: PluginHandle,
+        reason: EMainReason::Type,
+        sdk: *const Sdk,
+        on_rtti_register: impl FnOnce(),
+    ) -> bool {
+        let Some(sdk) = (unsafe { sdk.as_ref() }) else {
+            return false;
+        };
+        let sdk = *sdk;
+        match reason {
+            EMainReason::Load => {
+                P::load(SdkEnv::new(handle, sdk));
+                on_rtti_register();
+            }
+            EMainReason::Unload => {
+                P::unload(SdkEnv::new(handle, sdk));
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Returns the plugin's supported loader API version.
+    pub fn plugin_supports<P: Plugin>() -> u32 {
+        P::API_VERSION.into()
+    }
+
+    /// Registers the plugin's exports with the engine RTTI callbacks.
+    pub fn register_plugin_exports<P: Plugin>() {
+        extern "C" fn on_register<P: Plugin>() {
+            let exports = P::exports();
+            crate::Exportable::register(&exports);
+        }
+        extern "C" fn on_post_register<P: Plugin>() {
+            let exports = P::exports();
+            crate::Exportable::post_register(&exports);
+        }
+        RttiRegistrator::add(Some(on_register::<P>), Some(on_post_register::<P>));
+    }
 }
 
 #[doc(hidden)]
@@ -127,8 +189,6 @@ pub trait PluginOps: Plugin {
     fn env() -> &'static SdkEnv;
 
     #[doc(hidden)]
-    fn env_lock() -> &'static OnceLock<Box<SdkEnv>>;
-    #[doc(hidden)]
     fn info() -> PluginInfo;
     #[doc(hidden)]
     fn load(env: SdkEnv);
@@ -136,19 +196,23 @@ pub trait PluginOps: Plugin {
     fn unload(env: SdkEnv);
 }
 
+static PLUGIN_ENVS: OnceLock<Mutex<HashMap<TypeId, &'static SdkEnv>>> = OnceLock::new();
+
+fn plugin_envs() -> &'static Mutex<HashMap<TypeId, &'static SdkEnv>> {
+    PLUGIN_ENVS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[sealed]
 impl<P> PluginOps for P
 where
-    P: Plugin,
+    P: Plugin + 'static,
 {
     fn env() -> &'static SdkEnv {
-        Self::env_lock().get().unwrap()
-    }
-
-    #[inline]
-    fn env_lock() -> &'static OnceLock<Box<SdkEnv>> {
-        static ENV: OnceLock<Box<SdkEnv>> = OnceLock::new();
-        &ENV
+        *plugin_envs()
+            .lock()
+            .expect("plugin environment registry poisoned")
+            .get(&TypeId::of::<P>())
+            .expect("plugin environment not initialized")
     }
 
     #[inline]
@@ -163,13 +227,19 @@ where
     }
 
     fn load(env: SdkEnv) {
-        Self::env_lock()
-            .set(Box::new(env))
-            .expect("plugin environment should not be initialized");
+        let key = TypeId::of::<P>();
+        let mut envs = plugin_envs()
+            .lock()
+            .expect("plugin environment registry poisoned");
+        assert!(
+            !envs.contains_key(&key),
+            "plugin environment should not be initialized"
+        );
+        envs.insert(key, Box::leak(Box::new(env)));
+        drop(envs);
 
         #[cfg(feature = "log")]
-        {
-            log::set_logger(Self::env()).unwrap();
+        if log::set_logger(Self::env()).is_ok() {
             log::set_max_level(log::LevelFilter::Trace);
         }
 
@@ -178,6 +248,10 @@ where
 
     fn unload(env: SdkEnv) {
         Self::on_unload(&env);
+        plugin_envs()
+            .lock()
+            .expect("plugin environment registry poisoned")
+            .remove(&TypeId::of::<P>());
     }
 }
 
@@ -190,51 +264,33 @@ macro_rules! export_plugin_symbols {
     ($trait:ty) => {
         // The exports will not work in tests, so they are disabled here.
         #[cfg(not(test))]
-        mod __api {
-            use super::*;
-
+        const _: () = {
             #[unsafe(no_mangle)]
             #[allow(non_snake_case, unused_variables)]
             unsafe extern "C" fn Query(info: *mut $crate::internal::PluginInfo) {
-                *info = <$trait as $crate::PluginOps>::info().into_raw();
+                unsafe { $crate::internal::plugin_query::<$trait>(info) };
             }
 
             #[unsafe(no_mangle)]
             #[allow(non_snake_case, unused_variables)]
-            extern "C" fn Main(
+            unsafe extern "C" fn Main(
                 handle: $crate::internal::PluginHandle,
                 reason: $crate::internal::EMainReason::Type,
-                sdk: $crate::internal::Sdk,
+                sdk: *const $crate::internal::Sdk,
             ) -> bool {
-                match reason {
-                    $crate::internal::EMainReason::Load => {
-                        <$trait as $crate::PluginOps>::load($crate::SdkEnv::new(handle, sdk));
-                        $crate::RttiRegistrator::add(Some(on_register), Some(on_post_register));
-                    }
-                    $crate::internal::EMainReason::Unload => {
-                        <$trait as $crate::PluginOps>::unload($crate::SdkEnv::new(handle, sdk));
-                    }
-                    _ => {}
+                unsafe {
+                    $crate::internal::plugin_main::<$trait>(handle, reason, sdk, || {
+                        $crate::internal::register_plugin_exports::<$trait>();
+                    })
                 }
-                true
             }
 
             #[unsafe(no_mangle)]
             #[allow(non_snake_case, unused_variables)]
             extern "C" fn Supports() -> u32 {
-                ::std::convert::Into::into(<$trait as $crate::Plugin>::API_VERSION)
+                $crate::internal::plugin_supports::<$trait>()
             }
-
-            extern "C" fn on_register() {
-                let exports = <$trait as $crate::Plugin>::exports();
-                $crate::Exportable::register(&exports);
-            }
-
-            extern "C" fn on_post_register() {
-                let exports = <$trait as $crate::Plugin>::exports();
-                $crate::Exportable::post_register(&exports);
-            }
-        }
+        };
     };
 }
 
@@ -301,9 +357,11 @@ pub use log;
 
 macro_rules! log_internal {
     ($self:ident, $level:ident, $msg:expr) => {
-        unsafe {
-            let str = truncated_cstring($msg.to_string());
-            ((*$self.sdk.logger).$level.unwrap())($self.handle, str.as_ptr());
+        if !$self.sdk.logger.is_null() {
+            if let Some(logger) = unsafe { (*$self.sdk.logger).$level } {
+                let str = truncated_cstring($msg.to_string());
+                unsafe { logger($self.handle, str.as_ptr()) };
+            }
         }
     };
 }
@@ -385,21 +443,28 @@ impl SdkEnv {
     /// ```
     #[inline]
     pub fn add_listener(&self, typ: StateType, mut listener: StateListener) -> bool {
-        unsafe { ((*self.sdk.gameStates).Add.unwrap())(self.handle, typ as u32, &mut listener.0) }
+        if self.sdk.gameStates.is_null() {
+            return false;
+        }
+        unsafe {
+            let Some(add) = (*self.sdk.gameStates).Add else {
+                return false;
+            };
+            add(self.handle, typ as u32, &mut listener.0)
+        }
     }
 
     /// Attaches a hook through the SDK.
     /// The detour's last argument is the trampoline; call it to run the original.
-    /// Returns whether attachment succeeded.
+    /// Returns whether attachment succeeded; returns `false` if the hook is already
+    /// attached or hooking is unavailable.
     ///
     /// SDK: [Hooking::Attach](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Api/v1/Hooking.hpp).
     ///
     /// # Safety
-    /// `hook` must point to valid, writable hook storage (normally from [`hooks!`])
-    /// that remains alive while attached. The target's ABI and signature must match
-    /// `F1`; the detour must accept the same arguments plus the trampoline as `F2`.
-    /// Keep both functions valid while attached and prevent concurrent access to
-    /// the hook storage during attachment.
+    /// The target's ABI and signature must match `F1`; the detour must accept the
+    /// same arguments plus the trampoline as `F2`. Keep both functions valid while
+    /// attached. Attach and detach the same hook from one thread at a time.
     ///
     /// # Example
     /// ```rust
@@ -410,7 +475,7 @@ impl SdkEnv {
     /// }
     ///
     /// fn attach_my_hook(env: &SdkEnv, addr: unsafe extern "C" fn(u32, u32) -> u32) {
-    ///     unsafe { env.attach_hook(ADD_HOOK, addr, detour) };
+    ///     unsafe { env.attach_hook(&ADD_HOOK, addr, detour) };
     /// }
     ///
     /// unsafe extern "C" fn detour(a: u32, b: u32, cb: unsafe extern "C" fn(u32, u32) -> u32) -> u32 {
@@ -420,7 +485,7 @@ impl SdkEnv {
     /// ```
     pub unsafe fn attach_hook<F1, A1, R1, F2, A2, R2>(
         &self,
-        hook: *mut Hook<F1, F2>,
+        hook: &Hook<F1, F2>,
         target: F1,
         detour: F2,
     ) -> bool
@@ -428,32 +493,62 @@ impl SdkEnv {
         F1: FnPtr<A1, R1>,
         F2: FnPtr<A2, R2>,
     {
-        unsafe {
-            let Hook(original, cb_ref, detour_ref) = &*hook;
-            detour_ref.replace(Some(detour));
-
-            ((*self.sdk.hooking).Attach.unwrap())(
+        if self.sdk.hooking.is_null() || !hook.target.load(Ordering::Acquire).is_null() {
+            return false;
+        }
+        let Some(attach) = (unsafe { (*self.sdk.hooking).Attach }) else {
+            return false;
+        };
+        hook.detour.store(detour.to_ptr(), Ordering::Release);
+        hook.target_address
+            .store(target.to_ptr(), Ordering::Release);
+        let attached = unsafe {
+            attach(
                 self.handle,
                 target.to_ptr(),
-                original.to_ptr(),
-                (*cb_ref).cast::<VoidPtr>(),
+                hook.original.to_ptr(),
+                hook.target.as_ptr(),
             )
+        };
+        if !attached {
+            hook.target.store(ptr::null_mut(), Ordering::Release);
+            hook.detour.store(ptr::null_mut(), Ordering::Release);
+            hook.target_address
+                .store(ptr::null_mut(), Ordering::Release);
         }
+        attached
     }
 
-    /// Detaches SDK hooks at the target; returns whether detachment succeeded.
+    /// Detaches the hook previously attached with [`attach_hook`](Self::attach_hook)
+    /// and clears its trampoline state. Returns whether detachment succeeded.
     ///
     /// SDK: [Hooking::Detach](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Api/v1/Hooking.hpp).
     ///
     /// # Safety
-    /// `target` must identify a valid hooked function. Ensure detachment cannot
+    /// `hook` must identify a valid hooked function. Ensure detachment cannot
     /// invalidate a trampoline still in use by a detour.
     #[inline]
-    pub unsafe fn detach_hook<F, A, R>(&self, target: F) -> bool
-    where
-        F: FnPtr<A, R>,
-    {
-        unsafe { ((*self.sdk.hooking).Detach.unwrap())(self.handle, target.to_ptr()) }
+    pub unsafe fn detach_hook<F1, F2>(&self, hook: &Hook<F1, F2>) -> bool {
+        if self.sdk.hooking.is_null() {
+            return false;
+        }
+        let target = hook.target_address.load(Ordering::Acquire);
+        if target.is_null() {
+            return false;
+        }
+        unsafe {
+            let Some(detach) = (*self.sdk.hooking).Detach else {
+                return false;
+            };
+            let detached = detach(self.handle, target);
+            if detached {
+                hook.target.store(ptr::null_mut(), Ordering::Release);
+                hook.detour.store(ptr::null_mut(), Ordering::Release);
+                hook.target_address
+                    .store(ptr::null_mut(), Ordering::Release);
+            }
+            detached
+        }
     }
 }
 
@@ -482,8 +577,20 @@ impl log::Log for SdkEnv {
 /// A plugin or SDK semantic version, optionally including a prerelease.
 ///
 /// SDK: [SemVer](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Api/v1/SemVer.hpp).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SemVer(red::v1::SemVer);
+
+impl PartialEq for SemVer {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.major == other.0.major
+            && self.0.minor == other.0.minor
+            && self.0.patch == other.0.patch
+            && self.0.prerelease.type_ == other.0.prerelease.type_
+            && self.0.prerelease.number == other.0.prerelease.number
+    }
+}
+
+impl Eq for SemVer {}
 
 impl SemVer {
     /// Creates a release version with no prerelease suffix.
@@ -527,15 +634,26 @@ impl IntoRepr for SemVer {
     type Repr = StaticArray<u16, 3>;
 
     fn into_repr(self) -> Self::Repr {
-        Self::Repr::from([self.0.major as u16, self.0.minor, self.0.patch as u16])
+        self.into()
     }
 }
 
 /// The game runtime version required by the plugin.
 ///
 /// SDK: [Runtime](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Api/v1/Runtime.hpp).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RuntimeVersion(red::v1::FileVer);
+
+impl PartialEq for RuntimeVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.major == other.0.major
+            && self.0.minor == other.0.minor
+            && self.0.build == other.0.build
+            && self.0.revision == other.0.revision
+    }
+}
+
+impl Eq for RuntimeVersion {}
 
 impl RuntimeVersion {
     /// Disables the loader's game-version restriction; does not ensure ABI compatibility.
@@ -550,7 +668,7 @@ impl RuntimeVersion {
 /// The SDK version used to build the plugin.
 ///
 /// SDK: [Version](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Version.hpp).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SdkVersion(SemVer);
 
 impl SdkVersion {
@@ -565,7 +683,7 @@ impl SdkVersion {
 /// The loader API version.
 ///
 /// SDK: [ApiVersion](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Api/ApiVersion.hpp).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiVersion(u32);
 
 impl ApiVersion {
@@ -578,6 +696,17 @@ impl From<ApiVersion> for u32 {
     fn from(api: ApiVersion) -> u32 {
         api.0
     }
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hook_ret {
+    () => {
+        ()
+    };
+    ($ret:ty) => {
+        $ret
+    };
 }
 
 /// Defines a set of hooks that can be attached to target functions.
@@ -594,42 +723,62 @@ impl From<ApiVersion> for u32 {
 /// ```
 #[macro_export]
 macro_rules! hooks {
-    ($(static $name:ident: fn($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {$(
-        static mut $name: *mut $crate::Hook<
-            unsafe extern "C" fn($($arg: $ty),*) -> $ret,
-            unsafe extern "C" fn($($arg: $ty),*, cb: unsafe extern "C" fn($($arg: $ty),*) -> $ret) -> $ret
-        > = unsafe {
+    ($($vis:vis static $name:ident: fn($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;)*) => {$(
+        $vis static $name: $crate::Hook<
+            unsafe extern "C" fn($($arg: $ty),*) -> $crate::__hook_ret!($($ret)?),
+            unsafe extern "C" fn($($arg: $ty),*, cb: unsafe extern "C" fn($($arg: $ty),*) -> $crate::__hook_ret!($($ret)?)) -> $crate::__hook_ret!($($ret)?)
+        > = {
+            static TARGET: ::std::sync::atomic::AtomicPtr<::std::ffi::c_void> =
+                ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+            static DETOUR: ::std::sync::atomic::AtomicPtr<::std::ffi::c_void> =
+                ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
 
-            static mut TARGET: Option<unsafe extern "C" fn($($arg: $ty),*) -> $ret> = None;
-            static mut DETOUR: Option<unsafe extern "C" fn($($arg: $ty),*, cb: unsafe extern "C" fn($($arg: $ty),*) -> $ret) -> $ret> = None;
-
-            unsafe extern "C" fn internal($($arg: $ty),*) -> $ret {
+            unsafe extern "C" fn internal($($arg: $ty),*) -> $crate::__hook_ret!($($ret)?) {
                 unsafe {
-                    let target = TARGET.expect("target function should be set");
-                    let detour = DETOUR.expect("detour function should be set");
+                    let target = TARGET.load(::std::sync::atomic::Ordering::Acquire);
+                    let detour = DETOUR.load(::std::sync::atomic::Ordering::Acquire);
+                    assert!(
+                        !target.is_null() && !detour.is_null(),
+                        "hook target and detour must be set before invocation"
+                    );
+                    let target: unsafe extern "C" fn($($arg: $ty),*) -> $crate::__hook_ret!($($ret)?) =
+                        ::std::mem::transmute(target);
+                    let detour: unsafe extern "C" fn($($arg: $ty),*, cb: unsafe extern "C" fn($($arg: $ty),*) -> $crate::__hook_ret!($($ret)?)) -> $crate::__hook_ret!($($ret)?) =
+                        ::std::mem::transmute(detour);
                     detour($($arg,)* target)
                 }
             }
 
-            static mut HOOK: $crate::Hook<
-                unsafe extern "C" fn($($arg: $ty),*) -> $ret,
-                unsafe extern "C" fn($($arg: $ty),*, cb: unsafe extern "C" fn($($arg: $ty),*) -> $ret) -> $ret
-            > = unsafe { $crate::Hook::new(internal, ::std::ptr::addr_of_mut!(TARGET), ::std::ptr::addr_of_mut!(DETOUR)) };
-
-            ::std::ptr::addr_of_mut!(HOOK)
+            $crate::Hook::new(internal, &TARGET, &DETOUR)
         };
     )*};
 }
 
 /// Hook storage created by [`hooks!`] and passed to [`SdkEnv::attach_hook`].
 #[derive(Debug)]
-pub struct Hook<O, R>(O, *mut Option<O>, *mut Option<R>);
+pub struct Hook<O, R> {
+    original: O,
+    target: &'static AtomicPtr<ffi::c_void>,
+    detour: &'static AtomicPtr<ffi::c_void>,
+    target_address: AtomicPtr<ffi::c_void>,
+    _detour_type: PhantomData<R>,
+}
 
 #[doc(hidden)]
 impl<O, R> Hook<O, R> {
     #[inline]
-    pub const fn new(original: O, cb_ref: *mut Option<O>, detour_ref: *mut Option<R>) -> Self {
-        Self(original, cb_ref, detour_ref)
+    pub const fn new(
+        original: O,
+        target: &'static AtomicPtr<ffi::c_void>,
+        detour: &'static AtomicPtr<ffi::c_void>,
+    ) -> Self {
+        Self {
+            original,
+            target,
+            detour,
+            target_address: AtomicPtr::new(ptr::null_mut()),
+            _detour_type: PhantomData,
+        }
     }
 }
 
@@ -680,14 +829,13 @@ pub struct GameApp(red::CGameApplication);
 #[repr(transparent)]
 pub struct StateListener(red::v1::GameState);
 
-#[allow(clippy::missing_transmute_annotations)]
 impl StateListener {
     /// Sets the callback invoked when the state activates. Return [`StateHandlerResult::Finished`];
     /// the SDK ignores the result.
     #[inline]
     pub fn with_on_enter(self, cb: StateHandler) -> Self {
         Self(red::v1::GameState {
-            OnEnter: Some(unsafe { mem::transmute(cb) }),
+            OnEnter: Some(state_handler(cb)),
             ..self.0
         })
     }
@@ -697,7 +845,7 @@ impl StateListener {
     #[inline]
     pub fn with_on_update(self, cb: StateHandler) -> Self {
         Self(red::v1::GameState {
-            OnUpdate: Some(unsafe { mem::transmute(cb) }),
+            OnUpdate: Some(state_handler(cb)),
             ..self.0
         })
     }
@@ -707,16 +855,22 @@ impl StateListener {
     #[inline]
     pub fn with_on_exit(self, cb: StateHandler) -> Self {
         Self(red::v1::GameState {
-            OnExit: Some(unsafe { mem::transmute(cb) }),
+            OnExit: Some(state_handler(cb)),
             ..self.0
         })
+    }
+}
+
+fn state_handler(cb: StateHandler) -> unsafe extern "C" fn(*mut red::CGameApplication) -> bool {
+    unsafe {
+        mem::transmute::<StateHandler, unsafe extern "C" fn(*mut red::CGameApplication) -> bool>(cb)
     }
 }
 
 /// Game lifecycle states available for listener registration.
 ///
 /// SDK: [Game state types](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/GameStates.hpp).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum StateType {
     /// Early engine initialization.
@@ -778,11 +932,11 @@ const fn fnv1a64_step(hash: u64, byte: u8) -> u64 {
     (hash ^ byte as u64).wrapping_mul(PRIME)
 }
 
-const fn fnv1a32(str: &str) -> u32 {
+pub(crate) const fn fnv1a32(bytes: &[u8]) -> u32 {
     const PRIME: u32 = 0x0100_0193;
     const SEED: u32 = 0x811C_9DC5;
 
-    let mut tail = str.as_bytes();
+    let mut tail = bytes;
     let mut hash = SEED;
     loop {
         match tail.split_first() {
@@ -846,4 +1000,164 @@ fn check_invariant(success: bool, message: &'static str) {
         );
     }
     assert!(success, "{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    use super::*;
+
+    hooks! {
+        static TEST_HOOK: fn(value: u32) -> u32;
+        static VOID_HOOK: fn(value: u32);
+    }
+
+    static FAIL_ATTACH: AtomicBool = AtomicBool::new(false);
+    static VOID_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn original_fn(value: u32) -> u32 {
+        value * 2
+    }
+
+    unsafe extern "C" fn original_void(_: u32) {}
+
+    unsafe extern "C" fn detour_one(value: u32, cb: unsafe extern "C" fn(u32) -> u32) -> u32 {
+        (unsafe { cb(value) }) + 1
+    }
+
+    unsafe extern "C" fn detour_two(value: u32, cb: unsafe extern "C" fn(u32) -> u32) -> u32 {
+        (unsafe { cb(value) }) + 100
+    }
+
+    unsafe extern "C" fn detour_void(value: u32, cb: unsafe extern "C" fn(u32)) {
+        VOID_CALLS.fetch_add(1, Ordering::SeqCst);
+        unsafe { cb(value) };
+    }
+
+    unsafe extern "C" fn fake_attach(
+        _: red::v1::PluginHandle,
+        target: *mut ffi::c_void,
+        _: *mut ffi::c_void,
+        original: *mut *mut ffi::c_void,
+    ) -> bool {
+        if FAIL_ATTACH.load(Ordering::SeqCst) {
+            return false;
+        }
+        let trampoline = if target == original_void as *mut () as *mut ffi::c_void {
+            original_void as *mut () as *mut ffi::c_void
+        } else {
+            original_fn as *mut () as *mut ffi::c_void
+        };
+        unsafe { *original = trampoline };
+        true
+    }
+
+    unsafe extern "C" fn fake_detach(_: red::v1::PluginHandle, _: *mut ffi::c_void) -> bool {
+        true
+    }
+
+    fn fake_env() -> (SdkEnv, red::v1::Hooking) {
+        let mut hooking = red::v1::Hooking::default();
+        hooking.Attach = Some(fake_attach);
+        hooking.Detach = Some(fake_detach);
+        let sdk = red::v1::Sdk {
+            runtime: ptr::null_mut(),
+            logger: ptr::null_mut(),
+            hooking: &mut hooking,
+            gameStates: ptr::null_mut(),
+            scripts: ptr::null_mut(),
+        };
+        (SdkEnv::new(ptr::null_mut(), sdk), hooking)
+    }
+
+    #[test]
+    fn hooks_attach_invoke_and_roll_back_failed_attachment() {
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+        let (env, _hooking) = fake_env();
+        let target: unsafe extern "C" fn(u32) -> u32 = original_fn;
+        assert!(unsafe { env.attach_hook(&TEST_HOOK, target, detour_one) });
+        let trampoline = TEST_HOOK.original;
+        assert_eq!(unsafe { trampoline(10) }, 21);
+
+        // Reattaching an active hook is rejected without replacing its detour.
+        FAIL_ATTACH.store(true, Ordering::SeqCst);
+        assert!(!unsafe { env.attach_hook(&TEST_HOOK, target, detour_two) });
+        assert_eq!(unsafe { trampoline(10) }, 21);
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+
+        assert!(unsafe { env.detach_hook(&TEST_HOOK) });
+        assert!(!unsafe { env.detach_hook(&TEST_HOOK) });
+
+        FAIL_ATTACH.store(true, Ordering::SeqCst);
+        assert!(!unsafe { env.attach_hook(&TEST_HOOK, target, detour_two) });
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+        assert!(unsafe { env.attach_hook(&TEST_HOOK, target, detour_two) });
+        assert_eq!(unsafe { trampoline(10) }, 120);
+        assert!(unsafe { env.detach_hook(&TEST_HOOK) });
+    }
+
+    #[test]
+    fn void_hooks_attach_invoke_and_detach() {
+        FAIL_ATTACH.store(false, Ordering::SeqCst);
+        let (env, _hooking) = fake_env();
+        let target: unsafe extern "C" fn(u32) = original_void;
+        assert!(unsafe { env.attach_hook(&VOID_HOOK, target, detour_void) });
+        VOID_CALLS.store(0, Ordering::SeqCst);
+        unsafe { (VOID_HOOK.original)(10) };
+        assert_eq!(VOID_CALLS.load(Ordering::SeqCst), 1);
+        assert!(unsafe { env.detach_hook(&VOID_HOOK) });
+    }
+
+    #[test]
+    fn plugin_helpers_guard_null_and_report_metadata() {
+        struct TestPlugin;
+        impl Plugin for TestPlugin {
+            const AUTHOR: &'static U16CStr = widestring::u16cstr!("author");
+            const NAME: &'static U16CStr = widestring::u16cstr!("test");
+            const VERSION: SemVer = SemVer::new(1, 2, 3);
+        }
+
+        assert_eq!(
+            internal::plugin_supports::<TestPlugin>(),
+            ApiVersion::LATEST.into()
+        );
+        unsafe { internal::plugin_query::<TestPlugin>(ptr::null_mut()) };
+        let mut info = mem::MaybeUninit::<internal::PluginInfo>::uninit();
+        unsafe { internal::plugin_query::<TestPlugin>(info.as_mut_ptr()) };
+        let info = unsafe { info.assume_init() };
+        assert!(!info.name.is_null());
+        assert!(!info.author.is_null());
+
+        assert!(!unsafe {
+            internal::plugin_main::<TestPlugin>(
+                ptr::null_mut(),
+                internal::EMainReason::Load,
+                ptr::null(),
+                || panic!("RTTI callback should not run"),
+            )
+        });
+    }
+
+    #[test]
+    fn truncated_cstring_stops_at_nul() {
+        assert_eq!(
+            truncated_cstring("abc\0def".to_string()).to_str().unwrap(),
+            "abc"
+        );
+        assert_eq!(
+            truncated_cstring("plain".to_string()).to_str().unwrap(),
+            "plain"
+        );
+        assert_eq!(truncated_cstring("\0tail".to_string()).to_bytes(), b"");
+    }
+
+    #[test]
+    fn versions_compare_and_convert() {
+        assert_eq!(SemVer::new(1, 2, 3), SemVer::new(1, 2, 3));
+        assert_ne!(SemVer::new(1, 2, 3), SemVer::exact(1, 2, 3, 1, 0));
+        let repr = SemVer::new(1, 2, 3).into_repr();
+        assert_eq!(repr.as_ref(), [1, 2, 3]);
+        assert_eq!(ApiVersion::LATEST, ApiVersion::LATEST);
+    }
 }

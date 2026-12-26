@@ -127,32 +127,31 @@ unsafe impl NativeRepr for ResRef {
 }
 
 fn encode_path(path: impl AsRef<Path>) -> Result<u64, ResourcePathError> {
-    let sanitized = path
+    let input = path
         .as_ref()
         .to_str()
         .ok_or(ResourcePathError::InvalidUnicode)?;
-    let sanitized = sanitized
+    let input = input
         .trim_start_matches(['\'', '\"'])
         .trim_end_matches(['\'', '\"'])
         .trim_start_matches(['/', '\\'])
-        .trim_end_matches(['/', '\\'])
-        .split(['/', '\\'])
-        .filter(|comp| !comp.is_empty())
-        .map(str::to_ascii_lowercase)
-        .reduce(|mut acc, e| {
-            acc.push('\\');
-            acc.push_str(&e);
-            acc
-        })
-        .ok_or(ResourcePathError::Empty)?;
+        .trim_end_matches(['/', '\\']);
+
+    let mut sanitized = String::new();
+    for component in input.split(['/', '\\']).filter(|comp| !comp.is_empty()) {
+        if component == "." || component == ".." || component.contains(':') {
+            return Err(ResourcePathError::NotCanonical);
+        }
+        if !sanitized.is_empty() {
+            sanitized.push('\\');
+        }
+        sanitized.push_str(&component.to_ascii_lowercase());
+    }
+    if sanitized.is_empty() {
+        return Err(ResourcePathError::Empty);
+    }
     if sanitized.len() > self::MAX_LENGTH {
         return Err(ResourcePathError::TooLong);
-    }
-    if Path::new(&sanitized)
-        .components()
-        .any(|x| !matches!(x, std::path::Component::Normal(_)))
-    {
-        return Err(ResourcePathError::NotCanonical);
     }
     Ok(fnv1a64(sanitized.as_bytes()))
 }
@@ -280,5 +279,28 @@ mod tests {
             res_ref!(".custom.ent").unwrap(),
             ResRef::new(std::path::Path::new(".custom.ent")).unwrap()
         );
+    }
+
+    #[test]
+    fn rejects_noncanonical_components() {
+        for path in [
+            "base/./file.ent",
+            "./file.ent",
+            "base/../file.ent",
+            "C:\\base\\file.ent",
+            "base/file.ent:stream",
+        ] {
+            assert!(
+                matches!(
+                    encode_path(path),
+                    Err(super::ResourcePathError::NotCanonical)
+                ),
+                "{path:?}"
+            );
+        }
+        assert!(matches!(
+            encode_path(""),
+            Err(super::ResourcePathError::Empty)
+        ));
     }
 }

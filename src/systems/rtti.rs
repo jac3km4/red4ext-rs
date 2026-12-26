@@ -215,15 +215,10 @@ impl RttiSystem {
                 .map(|m| m.as_function())
         }
 
-        // split on bytes rather than str to avoid inefficient UTF-8 scanning LLVM fails to
-        // optimize away
-        let mut parts = full_name.as_bytes().split(|&c| c == b':');
-        let class = CName::from_bytes(parts.next()?);
-        parts.next()?; // skip the separator
-        let method = CName::from_bytes(parts.next()?);
-
-        self.get_function(CName::new(full_name))
-            .or_else(|| resolve_native(self, class, method))
+        self.get_function(CName::new(full_name)).or_else(|| {
+            let (class, method) = parse_static_method_name(full_name)?;
+            resolve_native(self, class, method)
+        })
     }
 
     /// Resolves a game-system context for a static scripted call on `class`.
@@ -346,6 +341,14 @@ impl RttiSystemMut {
     }
 }
 
+pub(crate) fn parse_static_method_name(full_name: &str) -> Option<(CName, CName)> {
+    let (class, method) = full_name.split_once("::")?;
+    if class.is_empty() || method.is_empty() || method.contains("::") {
+        return None;
+    }
+    Some((CName::new(class), CName::new(method)))
+}
+
 #[repr(C)]
 struct RttiSystemVft {
     get_type: unsafe extern "C" fn(this: *const RttiSystem, name: CName) -> *mut Type,
@@ -461,6 +464,26 @@ impl RttiRegistrator {
                     VoidFunctionPointerCallback::new(post_register),
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_static_method_name;
+    use crate::types::CName;
+
+    #[test]
+    fn parses_static_method_names() {
+        assert_eq!(
+            parse_static_method_name("PlayerPuppet::GetCriticalHealthThreshold;"),
+            Some((
+                CName::new("PlayerPuppet"),
+                CName::new("GetCriticalHealthThreshold;")
+            ))
+        );
+        for invalid in ["", "::B", "A::", "A:B", "A:B:C", "A::B::C", "A:::B"] {
+            assert_eq!(parse_static_method_name(invalid), None, "{invalid:?}");
         }
     }
 }

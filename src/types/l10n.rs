@@ -1,4 +1,4 @@
-use std::{fmt, mem};
+use std::fmt;
 
 use crate::raw::root::RED4ext as red;
 use crate::types::RedString;
@@ -35,7 +35,7 @@ impl Drop for LocalizationString {
 impl fmt::Display for LocalizationString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", unsafe {
-            mem::transmute::<&red::CString, &RedString>(&self.0.unk08)
+            &*std::ptr::from_ref(&self.0.unk08).cast::<RedString>()
         })
     }
 }

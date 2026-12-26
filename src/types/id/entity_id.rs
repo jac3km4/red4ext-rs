@@ -158,4 +158,33 @@ mod tests {
         assert!(debug.starts_with("EntityId {"));
         assert!(debug.contains("flags: {"));
     }
+
+    #[test]
+    fn boundaries_and_display() {
+        use crate::raw::root::RED4ext as red;
+
+        let zero = EntityId::default();
+        assert!(!zero.is_defined());
+        assert!(!zero.is_static());
+        assert!(!zero.is_dynamic());
+        assert!(!zero.is_transient());
+        assert_eq!(format!("{zero}"), "undefined");
+
+        let dynamic = EntityId::from(red::ent::EntityID_DynamicUpperBound);
+        assert!(dynamic.is_dynamic());
+        assert!(!dynamic.is_static());
+        let static_id = EntityId::from(red::ent::EntityID_DynamicUpperBound + 1);
+        assert!(static_id.is_static());
+        assert!(!static_id.is_dynamic());
+
+        let persistable = EntityId::from(red::ent::EntityID_PersistableLowerBound);
+        assert!(persistable.is_persistable());
+        assert!(!persistable.is_transient());
+        let before = EntityId::from(red::ent::EntityID_PersistableLowerBound - 1);
+        assert!(!before.is_persistable());
+        assert!(before.is_transient());
+        let upper = EntityId::from(red::ent::EntityID_PersistableUpperBound);
+        assert!(!upper.is_persistable());
+        assert_eq!(format!("{zero:?}").contains("persistable"), false);
+    }
 }
