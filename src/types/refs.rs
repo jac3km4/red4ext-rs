@@ -2,6 +2,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{mem, ptr};
 
+use super::allocator::ref_count_free;
 use super::{CName, ISerializable, Type};
 use crate::class::{NativeType, ScriptClass};
 use crate::raw::root::RED4ext as red;
@@ -294,13 +295,7 @@ impl<T> BaseRef<T> {
     }
 
     fn dec_weak(&mut self) {
-        if self.0.refCount.is_null() {
-            return;
-        }
-        unsafe {
-            let dec_weak = crate::fn_from_hash!(Handle_DecWeakRef, unsafe extern "C" fn(VoidPtr));
-            dec_weak(self as *mut _ as VoidPtr);
-        }
+        unsafe { dec_weak_ref(&mut self.0) }
     }
 
     #[inline]
@@ -350,42 +345,23 @@ impl RefCount {
     }
 }
 
-#[cfg(test)]
-mod count_tests {
-    use super::*;
-
-    fn with_count(strong: u32, weak: u32) -> (Box<red::RefCnt>, BaseRef<()>) {
-        let mut count = Box::new(red::RefCnt {
-            strongRefs: strong,
-            weakRefs: weak,
-        });
-        let base = BaseRef(red::SharedPtrBase {
-            instance: ptr::null_mut(),
-            refCount: &mut *count,
-            ..Default::default()
-        });
-        (count, base)
-    }
-
-    #[test]
-    fn counts_match_sdk_transitions_without_final_release() {
-        let (count, mut base) = with_count(1, 1);
-        base.inc_strong();
-        assert_eq!(count.strongRefs, 2);
-        assert!(base.inc_strong_if_non_zero());
-        assert_eq!(count.strongRefs, 3);
-        assert!(!base.dec_strong());
-        assert_eq!(count.strongRefs, 2);
-        base.inc_weak();
-        assert_eq!(count.weakRefs, 2);
-    }
-
-    #[test]
-    fn promotion_never_revives_dead_or_empty_counts() {
-        let (count, base) = with_count(0, 1);
-        assert!(!base.inc_strong_if_non_zero());
-        assert_eq!(count.strongRefs, 0);
-        assert!(!BaseRef::<()>::default().inc_strong_if_non_zero());
+/// Releases one weak reference of a shared pointer.
+///
+/// Mirrors `SharedPtrBase::DecWeakRef`: the last weak reference destroys the
+/// control block through `RefCountAllocator` and clears `refCount`. The instance
+/// pointer is left untouched.
+///
+/// # Safety
+/// A non-null `refCount` must point to a live, engine-allocated control block
+/// on which this pointer owns a weak reference.
+pub(super) unsafe fn dec_weak_ref<T>(shared: &mut red::SharedPtrBase<T>) {
+    let Some(count) = (unsafe { shared.refCount.cast::<RefCount>().as_ref() }) else {
+        return;
+    };
+    if count.weak_refs().fetch_sub(1, Ordering::SeqCst) == 1 {
+        // RefCnt is trivially destructible, so only its storage is released.
+        unsafe { ref_count_free(shared.refCount) };
+        shared.refCount = ptr::null_mut();
     }
 }
 
@@ -430,5 +406,44 @@ impl<'a, T: NativeRepr> ScriptRef<'a, T> {
     #[inline]
     pub fn is_defined(&self) -> bool {
         !self.0.ref_.is_null()
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    fn with_count(strong: u32, weak: u32) -> (Box<red::RefCnt>, BaseRef<()>) {
+        let mut count = Box::new(red::RefCnt {
+            strongRefs: strong,
+            weakRefs: weak,
+        });
+        let base = BaseRef(red::SharedPtrBase {
+            instance: ptr::null_mut(),
+            refCount: &mut *count,
+            ..Default::default()
+        });
+        (count, base)
+    }
+
+    #[test]
+    fn counts_match_sdk_transitions_without_final_release() {
+        let (count, mut base) = with_count(1, 1);
+        base.inc_strong();
+        assert_eq!(count.strongRefs, 2);
+        assert!(base.inc_strong_if_non_zero());
+        assert_eq!(count.strongRefs, 3);
+        assert!(!base.dec_strong());
+        assert_eq!(count.strongRefs, 2);
+        base.inc_weak();
+        assert_eq!(count.weakRefs, 2);
+    }
+
+    #[test]
+    fn promotion_never_revives_dead_or_empty_counts() {
+        let (count, base) = with_count(0, 1);
+        assert!(!base.inc_strong_if_non_zero());
+        assert_eq!(count.strongRefs, 0);
+        assert!(!BaseRef::<()>::default().inc_strong_if_non_zero());
     }
 }

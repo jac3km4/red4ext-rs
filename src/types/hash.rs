@@ -662,7 +662,8 @@ mod tests {
         assert_eq!(next_capacity(0, 0), Some(4));
         assert_eq!(next_capacity(3, 4), None);
         assert_eq!(next_capacity(4, 4), Some(6));
-        assert_eq!(next_capacity(5, 6), Some(9));
+        assert_eq!(next_capacity(5, 6), None);
+        assert_eq!(next_capacity(6, 6), Some(9));
         assert!(std::panic::catch_unwind(|| next_capacity(u32::MAX, u32::MAX)).is_err());
         let (bytes, align) = allocation_layout::<u32, u32>(2);
         assert!(bytes > 0);

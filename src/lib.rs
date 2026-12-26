@@ -202,13 +202,25 @@ fn plugin_envs() -> &'static Mutex<HashMap<TypeId, &'static SdkEnv>> {
     PLUGIN_ENVS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Logs an error through the plugin's logger without the `log` feature, from
+/// code that has no [`SdkEnv`]: each plugin module holds its own registry, so
+/// this reaches the plugin that is running.
+#[cfg(not(feature = "log"))]
+fn log_error(message: &str) {
+    if let Ok(envs) = plugin_envs().lock() {
+        for env in envs.values() {
+            env.error(message);
+        }
+    }
+}
+
 #[sealed]
 impl<P> PluginOps for P
 where
     P: Plugin + 'static,
 {
     fn env() -> &'static SdkEnv {
-        *plugin_envs()
+        plugin_envs()
             .lock()
             .expect("plugin environment registry poisoned")
             .get(&TypeId::of::<P>())
@@ -955,20 +967,30 @@ fn truncated_cstring(mut s: String) -> ffi::CString {
     unsafe { CString::from_vec_unchecked(s.into_bytes()) }
 }
 
+/// Resolves and caches the runtime address of an SDK address hash, panicking if
+/// it cannot be resolved.
+macro_rules! addr_from_hash {
+    ($name:ident) => {{
+        static STATIC: ::once_cell::race::OnceNonZeroUsize =
+            ::once_cell::race::OnceNonZeroUsize::new();
+        STATIC
+            .get_or_try_init(|| {
+                ::std::num::NonZero::new($crate::addr_hashes::resolve($crate::addr_hashes::$name)).ok_or(())
+            })
+            .expect(::std::stringify!(should resolve $name hash))
+            .get()
+    }};
+}
+
+pub(crate) use addr_from_hash;
+
 macro_rules! fn_from_hash {
     ($name:ident, $ty:ty) => {{
         $crate::fn_from_hash!($name, $ty, offset: 0)
     }};
     ($name:ident, $ty:ty, offset: $offset:expr) => {{
         unsafe fn inner() -> $ty {
-            static STATIC: ::once_cell::race::OnceNonZeroUsize =
-                ::once_cell::race::OnceNonZeroUsize::new();
-            let addr = STATIC
-                .get_or_try_init(|| {
-                    ::std::num::NonZero::new($crate::addr_hashes::resolve($crate::addr_hashes::$name)).ok_or(())
-                })
-                .expect(::std::stringify!(should resolve $name hash))
-                .get();
+            let addr = $crate::addr_from_hash!($name);
             unsafe {
                 ::std::mem::transmute::<usize, $ty>(addr + $offset)
             }
@@ -981,13 +1003,20 @@ pub(crate) use fn_from_hash;
 
 #[cold]
 #[track_caller]
-fn check_invariant(success: bool, message: &'static str) {
+fn check_invariant(success: bool, message: fmt::Arguments<'_>) {
     #[cfg(feature = "log")]
     if !success {
         log::error!(
             "invariant violated: {message}: {}",
             std::panic::Location::caller(),
         );
+    }
+    #[cfg(not(feature = "log"))]
+    if !success {
+        crate::log_error(&format!(
+            "invariant violated: {message}: {}",
+            std::panic::Location::caller()
+        ));
     }
     assert!(success, "{message}");
 }
@@ -1031,7 +1060,10 @@ mod tests {
         _: *mut ffi::c_void,
         original: *mut *mut ffi::c_void,
     ) -> bool {
-        if FAIL_ATTACH.load(Ordering::SeqCst) {
+        // Only TEST_HOOK's target can fail, as tests sharing this flag run in parallel.
+        if target == original_fn as *mut () as *mut ffi::c_void
+            && FAIL_ATTACH.load(Ordering::SeqCst)
+        {
             return false;
         }
         let trampoline = if target == original_void as *mut () as *mut ffi::c_void {
@@ -1047,24 +1079,26 @@ mod tests {
         true
     }
 
-    fn fake_env() -> (SdkEnv, red::v1::Hooking) {
-        let mut hooking = red::v1::Hooking::default();
-        hooking.Attach = Some(fake_attach);
-        hooking.Detach = Some(fake_detach);
+    fn fake_env() -> SdkEnv {
+        // Leaked because SdkEnv keeps a raw pointer to it.
+        let hooking = Box::leak(Box::new(red::v1::Hooking {
+            Attach: Some(fake_attach),
+            Detach: Some(fake_detach),
+        }));
         let sdk = red::v1::Sdk {
             runtime: ptr::null_mut(),
             logger: ptr::null_mut(),
-            hooking: &mut hooking,
+            hooking,
             gameStates: ptr::null_mut(),
             scripts: ptr::null_mut(),
         };
-        (SdkEnv::new(ptr::null_mut(), sdk), hooking)
+        SdkEnv::new(ptr::null_mut(), sdk)
     }
 
     #[test]
     fn hooks_attach_invoke_and_roll_back_failed_attachment() {
         FAIL_ATTACH.store(false, Ordering::SeqCst);
-        let (env, _hooking) = fake_env();
+        let env = fake_env();
         let target: unsafe extern "C" fn(u32) -> u32 = original_fn;
         assert!(unsafe { env.attach_hook(&TEST_HOOK, target, detour_one) });
         let trampoline = TEST_HOOK.original;
@@ -1089,8 +1123,7 @@ mod tests {
 
     #[test]
     fn void_hooks_attach_invoke_and_detach() {
-        FAIL_ATTACH.store(false, Ordering::SeqCst);
-        let (env, _hooking) = fake_env();
+        let env = fake_env();
         let target: unsafe extern "C" fn(u32) = original_void;
         assert!(unsafe { env.attach_hook(&VOID_HOOK, target, detour_void) });
         VOID_CALLS.store(0, Ordering::SeqCst);

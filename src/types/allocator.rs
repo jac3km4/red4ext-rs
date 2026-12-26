@@ -158,17 +158,23 @@ impl<T: Poolable> PoolableOps for T {
 }
 
 unsafe fn pool_free<T: Poolable>(memory: *mut T) {
-    let mut alloc = AllocationResult {
-        memory: memory as VoidPtr,
-        size: 0,
-    };
-    unsafe {
-        let free = crate::fn_from_hash!(
-            Memory_Vault_Free,
-            unsafe extern "C" fn(*mut red::Memory::Vault, *mut AllocationResult)
-        );
-        free(T::Pool::vault(), &mut alloc);
-    }
+    unsafe { vault_free(T::Pool::vault(), memory.cast()) }
+}
+
+/// Releases storage of a destroyed [`red::RefCnt`], as `Memory::Delete` does with
+/// the SDK's `RefCountAllocator`.
+///
+/// # Safety
+/// `ref_count` must be a live control block allocated by the engine from `PoolRefCount`.
+/// It must not be used or freed afterward.
+pub(super) unsafe fn ref_count_free(ref_count: *mut red::RefCnt) {
+    unsafe { vault_free(RefCountPool::vault(), ref_count.cast()) }
+}
+
+// Mirrors Memory::Allocator<T>::Free, which dispatches through the SDK's Vault::Free.
+unsafe fn vault_free(vault: *mut red::Memory::Vault, memory: VoidPtr) {
+    let mut alloc = AllocationResult { memory, size: 0 };
+    unsafe { (*vault).Free(&mut alloc) }
 }
 
 /// Identifies an SDK memory pool.
@@ -236,6 +242,20 @@ impl Pool for ScriptPool {
     }
 }
 
+/// SDK pool for shared-pointer reference counts.
+#[derive(Debug)]
+pub struct RefCountPool;
+
+#[sealed]
+impl Pool for RefCountPool {
+    const NAME: &'static str = "PoolRefCount";
+
+    fn vault_cache() -> &'static OnceNonZeroUsize {
+        static VAULT: OnceNonZeroUsize = OnceNonZeroUsize::new();
+        &VAULT
+    }
+}
+
 pub(super) unsafe fn vault_alloc(vault: *mut red::Memory::Vault, size: u32) -> Option<VoidPtr> {
     let mut result = AllocationResult::default();
     unsafe {
@@ -282,6 +302,7 @@ mod tests {
             FunctionPool::vault_cache(),
             PropertyPool::vault_cache(),
             ScriptPool::vault_cache(),
+            RefCountPool::vault_cache(),
         ];
         for (i, cache) in caches.iter().enumerate() {
             for other in &caches[i + 1..] {

@@ -185,6 +185,6 @@ mod tests {
         assert!(before.is_transient());
         let upper = EntityId::from(red::ent::EntityID_PersistableUpperBound);
         assert!(!upper.is_persistable());
-        assert_eq!(format!("{zero:?}").contains("persistable"), false);
+        assert!(!format!("{zero:?}").contains("persistable"));
     }
 }
