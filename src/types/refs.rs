@@ -365,45 +365,6 @@ pub(super) unsafe fn dec_weak_ref<T>(shared: &mut red::SharedPtrBase<T>) {
     }
 }
 
-#[cfg(test)]
-mod count_tests {
-    use super::*;
-
-    fn with_count(strong: u32, weak: u32) -> (Box<red::RefCnt>, BaseRef<()>) {
-        let mut count = Box::new(red::RefCnt {
-            strongRefs: strong,
-            weakRefs: weak,
-        });
-        let base = BaseRef(red::SharedPtrBase {
-            instance: ptr::null_mut(),
-            refCount: &mut *count,
-            ..Default::default()
-        });
-        (count, base)
-    }
-
-    #[test]
-    fn counts_match_sdk_transitions_without_final_release() {
-        let (count, mut base) = with_count(1, 1);
-        base.inc_strong();
-        assert_eq!(count.strongRefs, 2);
-        assert!(base.inc_strong_if_non_zero());
-        assert_eq!(count.strongRefs, 3);
-        assert!(!base.dec_strong());
-        assert_eq!(count.strongRefs, 2);
-        base.inc_weak();
-        assert_eq!(count.weakRefs, 2);
-    }
-
-    #[test]
-    fn promotion_never_revives_dead_or_empty_counts() {
-        let (count, base) = with_count(0, 1);
-        assert!(!base.inc_strong_if_non_zero());
-        assert_eq!(count.strongRefs, 0);
-        assert!(!BaseRef::<()>::default().inc_strong_if_non_zero());
-    }
-}
-
 /// A typed borrow of an existing value (`script_ref<T>` in REDscript).
 ///
 /// Used to pass a value by reference to script functions. Unlike [`Ref`], it
@@ -445,5 +406,44 @@ impl<'a, T: NativeRepr> ScriptRef<'a, T> {
     #[inline]
     pub fn is_defined(&self) -> bool {
         !self.0.ref_.is_null()
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    fn with_count(strong: u32, weak: u32) -> (Box<red::RefCnt>, BaseRef<()>) {
+        let mut count = Box::new(red::RefCnt {
+            strongRefs: strong,
+            weakRefs: weak,
+        });
+        let base = BaseRef(red::SharedPtrBase {
+            instance: ptr::null_mut(),
+            refCount: &mut *count,
+            ..Default::default()
+        });
+        (count, base)
+    }
+
+    #[test]
+    fn counts_match_sdk_transitions_without_final_release() {
+        let (count, mut base) = with_count(1, 1);
+        base.inc_strong();
+        assert_eq!(count.strongRefs, 2);
+        assert!(base.inc_strong_if_non_zero());
+        assert_eq!(count.strongRefs, 3);
+        assert!(!base.dec_strong());
+        assert_eq!(count.strongRefs, 2);
+        base.inc_weak();
+        assert_eq!(count.weakRefs, 2);
+    }
+
+    #[test]
+    fn promotion_never_revives_dead_or_empty_counts() {
+        let (count, base) = with_count(0, 1);
+        assert!(!base.inc_strong_if_non_zero());
+        assert_eq!(count.strongRefs, 0);
+        assert!(!BaseRef::<()>::default().inc_strong_if_non_zero());
     }
 }
