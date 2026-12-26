@@ -1041,7 +1041,10 @@ mod tests {
         _: *mut ffi::c_void,
         original: *mut *mut ffi::c_void,
     ) -> bool {
-        if FAIL_ATTACH.load(Ordering::SeqCst) {
+        // Only TEST_HOOK's target can fail, as tests sharing this flag run in parallel.
+        if target == original_fn as *mut () as *mut ffi::c_void
+            && FAIL_ATTACH.load(Ordering::SeqCst)
+        {
             return false;
         }
         let trampoline = if target == original_void as *mut () as *mut ffi::c_void {
@@ -1057,25 +1060,26 @@ mod tests {
         true
     }
 
-    fn fake_env() -> (SdkEnv, red::v1::Hooking) {
-        let mut hooking = red::v1::Hooking {
+    fn fake_env() -> SdkEnv {
+        // Leaked because SdkEnv keeps a raw pointer to it.
+        let hooking = Box::leak(Box::new(red::v1::Hooking {
             Attach: Some(fake_attach),
             Detach: Some(fake_detach),
-        };
+        }));
         let sdk = red::v1::Sdk {
             runtime: ptr::null_mut(),
             logger: ptr::null_mut(),
-            hooking: &mut hooking,
+            hooking,
             gameStates: ptr::null_mut(),
             scripts: ptr::null_mut(),
         };
-        (SdkEnv::new(ptr::null_mut(), sdk), hooking)
+        SdkEnv::new(ptr::null_mut(), sdk)
     }
 
     #[test]
     fn hooks_attach_invoke_and_roll_back_failed_attachment() {
         FAIL_ATTACH.store(false, Ordering::SeqCst);
-        let (env, _hooking) = fake_env();
+        let env = fake_env();
         let target: unsafe extern "C" fn(u32) -> u32 = original_fn;
         assert!(unsafe { env.attach_hook(&TEST_HOOK, target, detour_one) });
         let trampoline = TEST_HOOK.original;
@@ -1100,8 +1104,7 @@ mod tests {
 
     #[test]
     fn void_hooks_attach_invoke_and_detach() {
-        FAIL_ATTACH.store(false, Ordering::SeqCst);
-        let (env, _hooking) = fake_env();
+        let env = fake_env();
         let target: unsafe extern "C" fn(u32) = original_void;
         assert!(unsafe { env.attach_hook(&VOID_HOOK, target, detour_void) });
         VOID_CALLS.store(0, Ordering::SeqCst);
