@@ -1296,7 +1296,11 @@ impl Method {
 
         check_invariant(
             CName::new(C::NAME) == class.name(),
-            "class name doesn't match",
+            format_args!(
+                "class name `{}` doesn't match for `{}`",
+                class.name().as_str(),
+                full_name.as_str()
+            ),
         );
 
         Self::ctor(

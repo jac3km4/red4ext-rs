@@ -202,6 +202,18 @@ fn plugin_envs() -> &'static Mutex<HashMap<TypeId, &'static SdkEnv>> {
     PLUGIN_ENVS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Logs an error through the plugin's logger without the `log` feature, from
+/// code that has no [`SdkEnv`]: each plugin module holds its own registry, so
+/// this reaches the plugin that is running.
+#[cfg(not(feature = "log"))]
+fn log_error(message: &str) {
+    if let Ok(envs) = plugin_envs().lock() {
+        for env in envs.values() {
+            env.error(message);
+        }
+    }
+}
+
 #[sealed]
 impl<P> PluginOps for P
 where
@@ -991,13 +1003,20 @@ pub(crate) use fn_from_hash;
 
 #[cold]
 #[track_caller]
-fn check_invariant(success: bool, message: &'static str) {
+fn check_invariant(success: bool, message: fmt::Arguments<'_>) {
     #[cfg(feature = "log")]
     if !success {
         log::error!(
             "invariant violated: {message}: {}",
             std::panic::Location::caller(),
         );
+    }
+    #[cfg(not(feature = "log"))]
+    if !success {
+        crate::log_error(&format!(
+            "invariant violated: {message}: {}",
+            std::panic::Location::caller()
+        ));
     }
     assert!(success, "{message}");
 }

@@ -119,8 +119,8 @@ macro_rules! impl_global_invocable {
                 R: IntoRepr
             {
                 const FN_TYPE: FunctionType = FunctionType {
-                    args: &[$(CName::new($types::Repr::NAME),)*],
-                    ret: CName::new(R::Repr::NAME)
+                    args: &[$($types::Repr::NAME,)*],
+                    ret: R::Repr::NAME
                 };
 
                 #[inline]
@@ -160,8 +160,8 @@ macro_rules! impl_global_invocable_with_ref {
                 R: IntoRepr
             {
                 const FN_TYPE: FunctionType = FunctionType {
-                    args: &[CName::new(<ScriptRef<'_, This>>::NAME), $(CName::new($types::Repr::NAME),)*],
-                    ret: CName::new(R::Repr::NAME)
+                    args: &[<ScriptRef<'_, This>>::NAME, $($types::Repr::NAME,)*],
+                    ret: R::Repr::NAME
                 };
 
                 #[inline]
@@ -213,8 +213,8 @@ macro_rules! impl_method_invocable {
                 R: IntoRepr
             {
                 const FN_TYPE: FunctionType = FunctionType {
-                    args: &[$(CName::new($types::Repr::NAME),)*],
-                    ret: CName::new(R::Repr::NAME)
+                    args: &[$($types::Repr::NAME,)*],
+                    ret: R::Repr::NAME
                 };
 
                 #[inline]
@@ -247,22 +247,30 @@ impl_method_invocable!(
 /// SDK: [Functions](https://github.com/WopsS/RED4ext.SDK/blob/2216befc23924b46996a9335043aebb31ba6a757/include/RED4ext/Scripting/Functions.hpp).
 #[derive(Debug)]
 pub struct FunctionType {
-    args: &'static [CName],
-    ret: CName,
+    // Type names, kept as text so a failure can name them.
+    args: &'static [&'static str],
+    ret: &'static str,
 }
 
 impl FunctionType {
     fn initialize_func(&self, func: &mut Function) {
         for &arg in self.args {
             crate::check_invariant(
-                func.add_param(arg, c"", false, false),
-                "failed to add parameter type to RTTI function",
+                func.add_param(CName::new(arg), c"", false, false),
+                format_args!(
+                    "RTTI function `{}`: unresolved parameter type `{arg}`",
+                    func.name().as_str()
+                ),
             );
         }
-        if self.ret != CName::new("Void") {
+        if self.ret != "Void" {
             crate::check_invariant(
-                func.set_return_type(self.ret),
-                "failed to set return type on RTTI function",
+                func.set_return_type(CName::new(self.ret)),
+                format_args!(
+                    "RTTI function `{}`: unresolved return type `{}`",
+                    func.name().as_str(),
+                    self.ret
+                ),
             );
         }
     }
