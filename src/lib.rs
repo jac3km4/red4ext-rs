@@ -208,7 +208,7 @@ where
     P: Plugin + 'static,
 {
     fn env() -> &'static SdkEnv {
-        *plugin_envs()
+        plugin_envs()
             .lock()
             .expect("plugin environment registry poisoned")
             .get(&TypeId::of::<P>())
@@ -1058,9 +1058,10 @@ mod tests {
     }
 
     fn fake_env() -> (SdkEnv, red::v1::Hooking) {
-        let mut hooking = red::v1::Hooking::default();
-        hooking.Attach = Some(fake_attach);
-        hooking.Detach = Some(fake_detach);
+        let mut hooking = red::v1::Hooking {
+            Attach: Some(fake_attach),
+            Detach: Some(fake_detach),
+        };
         let sdk = red::v1::Sdk {
             runtime: ptr::null_mut(),
             logger: ptr::null_mut(),
