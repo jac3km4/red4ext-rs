@@ -466,7 +466,9 @@ mod tests {
         assert_eq!(next_capacity(10, 8, 4), Some(14));
         assert_eq!(next_capacity(u32::MAX, u32::MAX, 0), None);
         assert!(std::panic::catch_unwind(|| next_capacity(u32::MAX, 4, 1)).is_err());
-        assert_eq!(next_capacity(4, u32::MAX, 1), Some(u32::MAX));
+        assert_eq!(next_capacity(4, u32::MAX, 1), None);
+        // The 1.5x growth saturates instead of overflowing.
+        assert_eq!(next_capacity(u32::MAX - 1, u32::MAX - 1, 1), Some(u32::MAX));
     }
 
     #[test]
